@@ -14,7 +14,7 @@ import {
 } from 'recharts'
 import { FtStrategy, HistoryItem, api } from '../api'
 
-type Job = { id: string; status: string; paused?: boolean; result?: any; error?: string; created: number }
+type Job = { id: string; status: string; paused?: boolean; queue_ahead?: number; result?: any; error?: string; created: number }
 type Section = 'overview' | 'trades' | 'daily' | 'log' | 'perf' | 'code' | 'history'
 type Tab = 'edit' | 'detail'
 
@@ -190,7 +190,7 @@ export default function Workbench() {
         <span className="jq-sep">|</span>
         <span>
           状态：{job?.status === 'running' ? (job.paused ? '⏸ 已暂停' : '⏳ 回测中…')
-            : job?.status === 'queued' ? '排队中…'
+            : job?.status === 'queued' ? `排队中…${job.queue_ahead ? `（前面还有 ${job.queue_ahead} 个）` : ''}`
             : job?.status === 'done' ? '✅ 回测完成'
             : job?.status === 'canceled' ? '⏹ 已取消'
             : job?.status === 'error' ? '❌ 回测失败' : '未运行'}
@@ -206,7 +206,7 @@ export default function Workbench() {
               ? <button className="jqbtn" onClick={resumeJob}>继续</button>
               : <button className="jqbtn" onClick={pauseJob}>暂停</button>
           )}
-          {running && <button className="jqbtn" onClick={cancelJob}>取消</button>}
+          {(running || job?.status === 'queued') && <button className="jqbtn" onClick={cancelJob}>取消</button>}
           <button className="jqbtn" onClick={saveCode} disabled={!dirty || running}>保存代码</button>
         </div>
       </div>

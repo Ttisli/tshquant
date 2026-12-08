@@ -550,7 +550,38 @@ def bot_stop(user: str = Depends(current_user)) -> dict:
 
 # ---------- 异步回测任务（切页面/刷新都不丢） ----------
 JOBS: dict[str, dict] = {}
-JOB_LOCK = threading.Lock()
+JOB_LOCK = threading.Lock()          # 兼容旧代码，实际调度用下面这条队列
+QUEUE: list[dict] = []
+QUEUE_LOCK = threading.Lock()
+WORKER = {"thread": None}
+
+
+def _ensure_worker() -> None:
+    with QUEUE_LOCK:
+        t = WORKER.get("thread")
+        if t is not None and t.is_alive():
+            return
+        t = threading.Thread(target=_queue_worker, name="backtest-worker", daemon=True)
+        WORKER["thread"] = t
+        t.start()
+
+
+def _queue_worker() -> None:
+    """串行执行回测：一次只跑一个，后来的排队，不再直接拒绝。"""
+    while True:
+        with QUEUE_LOCK:
+            if not QUEUE:
+                WORKER["thread"] = None
+                return
+            item = QUEUE.pop(0)
+            waiting = len(QUEUE)
+        job = JOBS.get(item["id"])
+        if not job or job.get("status") == "canceled":
+            continue
+        for other in JOBS.values():                     # 更新排队位次
+            if other.get("status") == "queued":
+                other["queue_ahead"] = max(0, (other.get("queue_ahead") or 1) - 1)
+        _run_job(item["id"], item["req"], item["user"])
 
 HISTORY_DIR = settings.db_path.parent / "backtest_history"
 HISTORY_DIR.mkdir(parents=True, exist_ok=True)
@@ -599,10 +630,8 @@ def _history_add(job: dict, status: str) -> None:
 
 
 def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
-    if not JOB_LOCK.acquire(blocking=False):
-        JOBS[job_id].update({"status": "error", "error": "已有回测在跑，请等它结束",
-                             "finished": time.time()})
-        _history_add(JOBS[job_id], "error")
+    job0 = JOBS.get(job_id)
+    if not job0 or job0.get("status") == "canceled":
         return
     control = ft_backend.BacktestControl()
     JOBS[job_id].update({"status": "running", "control": control, "paused": False})
@@ -624,17 +653,19 @@ def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
         _history_add(JOBS[job_id], "error")
     finally:
         JOBS[job_id]["control"] = None
-        JOB_LOCK.release()
 
 
 @app.post("/api/backtest/jobs")
 def create_job(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
     job_id = uuid.uuid4().hex[:12]
-    JOBS[job_id] = {"id": job_id, "status": "queued", "owner": user, "created": time.time(),
-                    "paused": False, "request": req.model_dump()}
-    threading.Thread(target=_run_job, args=(job_id, req, user), daemon=True).start()
-    log.info("回测任务 %s 已提交（%s）", job_id, req.strategy or req.pair)
-    return {"job_id": job_id, "status": "queued"}
+    with QUEUE_LOCK:
+        ahead = len(QUEUE) + (1 if any(j.get("status") == "running" for j in JOBS.values()) else 0)
+        JOBS[job_id] = {"id": job_id, "status": "queued", "owner": user, "created": time.time(),
+                        "paused": False, "queue_ahead": ahead, "request": req.model_dump()}
+        QUEUE.append({"id": job_id, "req": req, "user": user})
+    _ensure_worker()
+    log.info("回测任务 %s 已提交（%s），前面还有 %s 个", job_id, req.strategy or req.pair, ahead)
+    return {"job_id": job_id, "status": "queued", "queue_ahead": ahead}
 
 
 @app.post("/api/backtest/jobs/{job_id}/pause")
@@ -667,6 +698,13 @@ def cancel_job(job_id: str, user: str = Depends(current_user)) -> dict:
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在")
     ctl = job.get("control")
+    if job.get("status") == "queued":
+        with QUEUE_LOCK:
+            QUEUE[:] = [q for q in QUEUE if q["id"] != job_id]
+        job.update({"status": "canceled", "error": "已取消", "finished": time.time()})
+        _history_add(job, "canceled")
+        log.info("排队中的回测任务 %s 已取消（操作人 %s）", job_id, user)
+        return {"canceled": True}
     if ctl:
         ctl.cancel = True
         if ctl.paused:
