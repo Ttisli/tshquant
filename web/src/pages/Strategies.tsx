@@ -87,7 +87,7 @@ export default function Strategies() {
           </div>
           <div className="row">
             <input placeholder="新策略名，如 MY_EMA" value={newName}
-              onChange={(e) => setNewName(e.target.value)} style={{ width: 190 }} />
+              onChange={(e) => setNewName(e.target.value)} style={{ width: '100%', maxWidth: 190 }} />
             <button onClick={create}>新建策略</button>
             <label className="upload">
               上传策略

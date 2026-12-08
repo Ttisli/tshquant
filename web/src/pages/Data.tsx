@@ -98,7 +98,7 @@ export default function Data() {
           </label>
           <label>追加交易对
             <input value={extra} onChange={(e) => setExtra(e.target.value)}
-              placeholder="如 ATOM/USDT:USDT，逗号分隔" style={{ width: 220 }} />
+              placeholder="如 ATOM/USDT:USDT，逗号分隔" style={{ width: '100%', maxWidth: 220 }} />
           </label>
           <button className="jqbtn primary" onClick={submit} disabled={busy}>
             {busy ? '下载中…' : '开始补数据'}

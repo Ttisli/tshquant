@@ -86,7 +86,7 @@ export default function App() {
           onClick={async () => { await botApi.stop().catch(() => undefined); setTab('bot'); setBot(await botApi.status().catch(() => null)) }}
           disabled={!bot?.running} title="停止交易机器人（会撤掉未成交挂单）">停止机器人</button>
 
-        <span style={{ color: '#c7d2e0', fontSize: 12.5 }}>{email}</span>
+        <span className="whoami" style={{ color: '#c7d2e0', fontSize: 12.5 }}>{email}</span>
         <div className="avatar" onClick={() => { auth.clear(); setAuthed(false) }} title="退出登录">
           {(email || 'A')[0].toUpperCase()}
         </div>
