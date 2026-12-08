@@ -1,22 +1,37 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { BacktestResp, api } from '../api'
+import { BacktestResp, FtStrategy, api } from '../api'
 
 const PAIRS = ['BTC/USDT:USDT', 'ETH/USDT:USDT', 'SOL/USDT:USDT']
 
 export default function Backtest() {
+  const [engine, setEngine] = useState<'freqtrade' | 'qlab'>('freqtrade')
+  const [strategies, setStrategies] = useState<FtStrategy[]>([])
+  const [strategy, setStrategy] = useState('')
   const [pair, setPair] = useState(PAIRS[0])
+  const [stake, setStake] = useState(150)
   const [margin, setMargin] = useState(150)
   const [leverage, setLeverage] = useState(5)
   const [bt, setBt] = useState<BacktestResp | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  useEffect(() => {
+    api.strategies().then((r) => {
+      const list = [...r.freqtrade.private, ...r.freqtrade.mine]
+      setStrategies(list)
+      if (list.length) setStrategy(list[0].class)
+    }).catch(() => undefined)
+  }, [])
+
   async function run() {
     setBusy(true)
     setError(null)
     try {
-      setBt(await api.backtest({ pair, start: '2025-01-01', end: '2026-12-06', margin_per_trade: margin, leverage }))
+      const body = engine === 'freqtrade'
+        ? { engine, strategy, scope: 'private', pairs: [pair], start: '2025-01-01', end: '2026-12-06', stake }
+        : { engine, pair, start: '2025-01-01', end: '2026-12-06', margin_per_trade: margin, leverage }
+      setBt(await api.backtest(body))
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e))
     } finally {
@@ -30,11 +45,26 @@ export default function Backtest() {
         <div className="panel-head">
           <h2>回测</h2>
           <div className="row">
+            <select value={engine} onChange={(e) => setEngine(e.target.value as 'freqtrade' | 'qlab')}>
+              <option value="freqtrade">freqtrade 引擎（与实盘一致）</option>
+              <option value="qlab">qlab 引擎</option>
+            </select>
+            {engine === 'freqtrade' ? (
+              <select value={strategy} onChange={(e) => setStrategy(e.target.value)}>
+                {strategies.map((s) => <option key={s.class} value={s.class}>{s.class}</option>)}
+              </select>
+            ) : null}
             <select value={pair} onChange={(e) => setPair(e.target.value)}>
               {PAIRS.map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
-            <input className="num" type="number" value={margin} onChange={(e) => setMargin(Number(e.target.value))} title="每笔保证金" />
-            <input className="num" type="number" value={leverage} onChange={(e) => setLeverage(Number(e.target.value))} title="杠杆" />
+            {engine === 'freqtrade' ? (
+              <input className="num" type="number" value={stake} onChange={(e) => setStake(Number(e.target.value))} title="每笔保证金" />
+            ) : (
+              <>
+                <input className="num" type="number" value={margin} onChange={(e) => setMargin(Number(e.target.value))} title="每笔保证金" />
+                <input className="num" type="number" value={leverage} onChange={(e) => setLeverage(Number(e.target.value))} title="杠杆" />
+              </>
+            )}
             <button onClick={run} disabled={busy}>{busy ? '跑着…' : '开始回测'}</button>
           </div>
         </div>

@@ -85,6 +85,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   return res.json() as Promise<T>
 }
 
+export type FtStrategy = { file: string; class: string; timeframe: string; bytes: number }
+
 export const api = {
   register: (account: string, password: string) =>
     request<{ token: string; user: { email: string } }>('/api/auth/register', {
@@ -100,12 +102,26 @@ export const api = {
   status: () => request<Status>('/api/status'),
   trades: () => request<Trade[]>('/api/trades?limit=60'),
   logs: () => request<LogLine[]>('/api/logs?limit=300'),
-  strategies: () => request<{ active: string; items: Strategy[] }>('/api/strategies'),
+  strategies: () =>
+    request<{ active: string; items: Strategy[]; freqtrade: { private: FtStrategy[]; mine: FtStrategy[] } }>(
+      '/api/strategies',
+    ),
+  uploadStrategy: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch('/api/strategies/upload', {
+      method: 'POST',
+      headers: auth.token ? { Authorization: `Bearer ${auth.token}` } : {},
+      body: form,
+    })
+    if (!res.ok) throw new Error((await res.json()).detail ?? '上传失败')
+    return res.json()
+  },
   saveParams: (id: string, values: Record<string, unknown>) =>
     request<Strategy>(`/api/strategies/${id}/params`, { method: 'PUT', body: JSON.stringify({ values }) }),
   start: () => request('/api/engine/start', { method: 'POST' }),
   stop: () => request('/api/engine/stop', { method: 'POST' }),
-  backtest: (body: { pair: string; start?: string; end?: string; margin_per_trade?: number; leverage?: number }) =>
+  backtest: (body: Record<string, unknown>) =>
     request<BacktestResp>('/api/backtest', { method: 'POST', body: JSON.stringify(body) }),
 }
 

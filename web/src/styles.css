@@ -64,3 +64,6 @@ td { padding: 8px 6px; border-bottom: 1px solid #0f172a; font-variant-numeric: t
 
 .candles-wrap { background: #01030a; border: 1px solid #1e293b; border-radius: 10px; padding: 6px; }
 .candles { display: block; width: 100%; }
+
+.upload { position: relative; overflow: hidden; display: inline-flex; align-items: center; background: #0f172a; border: 1px solid #1e293b; color: #cbd5e1; border-radius: 8px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+.upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }

@@ -1,0 +1,145 @@
+"""freqtrade 回测后端：把 Web 请求翻译成 `freqtrade backtesting`，解析结果。
+
+设计原则：策略源码永远在私有目录，不进仓库；这里只做编排。
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+FREQTRADE_BIN = os.environ.get("QLAB_FREQTRADE_BIN", "/usr/local/bin/freqtrade")
+# 历史K线目录（freqtrade 的 user_data/data/<exchange>）
+DATA_ROOT = Path(os.environ.get("QLAB_FT_DATA", "/root/quant/freqtrade/user_data/data/okx"))
+PROXY = os.environ.get("QLAB_OKX_PROXY", "http://127.0.0.1:10808")
+
+
+def _write_config(path: Path, *, pairs: list[str], stake: float, wallet: float,
+                  max_open: int, trading_mode: str = "futures") -> None:
+    cfg = {
+        "max_open_trades": max_open,
+        "stake_currency": "USDT",
+        "stake_amount": stake,
+        "tradable_balance_ratio": 0.99,
+        "fiat_display_currency": "USD",
+        "dry_run": True,
+        "dry_run_wallet": wallet,
+        "cancel_open_orders_on_exit": False,
+        "trading_mode": trading_mode,
+        "margin_mode": "isolated" if trading_mode == "futures" else "",
+        "unfilledtimeout": {"entry": 10, "exit": 10, "unit": "minutes"},
+        "entry_pricing": {"price_side": "other", "use_order_book": False},
+        "exit_pricing": {"price_side": "other", "use_order_book": False},
+        "exchange": {
+            "name": "okx",
+            "key": "",
+            "secret": "",
+            "password": "",
+            "ccxt_config": {"httpsProxy": PROXY} if PROXY else {},
+            "ccxt_async_config": {"httpsProxy": PROXY} if PROXY else {},
+            "pair_whitelist": pairs,
+            "pair_blacklist": [],
+        },
+        "pairlists": [{"method": "StaticPairList"}],
+        "telegram": {"enabled": False, "token": "", "chat_id": ""},
+        "api_server": {"enabled": False, "listen_ip_address": "127.0.0.1", "listen_port": 8089, "jwt_secret_key": "qlab-local-dev-jwt-secret-key-32chars", "ws_token": "qlab-local-dev-ws-token-32-chars-xx", "CORS_origins": [], "username": "", "password": ""},
+        "bot_name": "qlab",
+        "initial_state": "running",
+        "internals": {"process_throttle_secs": 5},
+    }
+    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1))
+
+
+def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
+                 stake: float, wallet: float, max_open: int, timeout: int = 900) -> dict:
+    strategy_dir = Path(strategy_dir)
+    if not (strategy_dir / f"{strategy}.py").exists():
+        raise FileNotFoundError(f"策略文件不存在：{strategy_dir / (strategy + '.py')}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        cfg_path = tmp_path / "config.json"
+        _write_config(cfg_path, pairs=pairs, stake=stake, wallet=wallet, max_open=max_open)
+        env = {**os.environ, "HTTPS_PROXY": os.environ.get("HTTPS_PROXY", "http://127.0.0.1:10808"),
+               "HTTP_PROXY": os.environ.get("HTTP_PROXY", "http://127.0.0.1:10808")}
+        cmd = [
+            FREQTRADE_BIN, "backtesting",
+            "-c", str(cfg_path),
+            "--strategy-path", str(strategy_dir),
+            "--strategy", strategy,
+            "--timerange", timerange,
+            "--datadir", str(DATA_ROOT),
+            "--cache", "none",
+            "--export", "trades",
+            "--userdir", str(tmp_path / "user_data"),
+        ]
+        Path(tmp_path / "user_data").mkdir(exist_ok=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        results = sorted((tmp_path / "user_data" / "backtest_results").glob("*.zip"))
+        if not results:
+            tail = (proc.stderr or proc.stdout or "")[-400:]
+            raise RuntimeError(f"freqtrade 没产出结果：{tail}")
+        with zipfile.ZipFile(results[-1]) as zf:
+            payload = json.loads(zf.read([n for n in zf.namelist()
+                                          if n.endswith(".json") and "config" not in n][0]))
+        strat = payload["strategy"]
+        name = list(strat)[0]
+        st = strat[name]
+        trades = st.get("trades", [])
+        equity = st.get("equity_curve") or {}
+        curve = []
+        if isinstance(equity, dict) and equity:
+            for ts, row in list(equity.items())[:: max(1, len(equity) // 400)]:
+                curve.append({"date": ts, "equity": round(float(row[1] if isinstance(row, (list, tuple)) else row), 2)})
+        return {
+            "engine": "freqtrade",
+            "strategy": name,
+            "summary": {
+                "trades": st.get("total_trades", 0),
+                "final_equity": round(float(st.get("final_balance", wallet)), 2),
+                "net_pct": round((float(st.get("final_balance", wallet)) / wallet - 1) * 100, 2),
+                "max_drawdown_pct": round(float(st.get("max_drawdown_account", 0)) * 100, 2),
+                "win_rate": round(float(st.get("winrate", 0)) * 100, 2),
+                "profit_factor": round(float(st.get("profit_factor") or 0), 3),
+            },
+            "equity": curve,
+            "trades": [
+                {
+                    "pair": t.get("pair"), "side": "long",
+                    "entry_price": t.get("open_rate"), "exit_price": t.get("close_rate"),
+                    "pnl": round(float(t.get("profit_abs") or 0), 2),
+                    "reason": t.get("exit_reason"), "exit_ts": t.get("close_timestamp"),
+                }
+                for t in trades[-200:]
+            ],
+            "log": (proc.stdout or "")[-2000:],
+        }
+
+
+def list_strategies(directory: Path) -> list[dict]:
+    directory = Path(directory)
+    out = []
+    if not directory.exists():
+        return out
+    for path in sorted(directory.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        text = path.read_text(errors="ignore")
+        class_name = ""
+        timeframe = ""
+        for line in text.splitlines():
+            if line.startswith("class ") and "(IStrategy" in line:
+                class_name = line.split()[1].split("(")[0]
+            if line.strip().startswith("timeframe") and "'" in line:
+                timeframe = line.split("'")[1]
+        out.append({
+            "file": path.name,
+            "class": class_name or path.stem,
+            "timeframe": timeframe or "5m",
+            "bytes": path.stat().st_size,
+            "private": True,
+        })
+    return out

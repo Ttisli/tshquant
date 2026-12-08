@@ -14,3 +14,6 @@ data/futures/
 egg-info/
 *.egg-info/
 tsconfig.tsbuildinfo
+private_strategies/
+backend/runtime/
+*.py.upload

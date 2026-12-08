@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -18,6 +20,7 @@ from .engine import Engine
 from .logs import ring, setup_logging
 from .datasets import download as download_dataset
 from .live import fetch_candles as live_candles
+from . import ft_backend
 from .datasets import scan as scan_datasets
 from .runtime_config import RuntimeConfig
 from .strategies import params_snapshot
@@ -38,6 +41,11 @@ engine = Engine(settings, PAIRS)
 app.state.users = UserStore(settings.db_path.parent / "users.sqlite3", secret="qlab-dev-secret-change-me")
 app.state.users.ensure("admin", "123456789")   # 默认账号，可在“策略-账号”里改
 app.state.runtime = RuntimeConfig(settings.db_path.parent / "config.json", settings)
+
+# 私有策略目录（不进仓库，也不对外提供源码下载）
+PRIVATE_STRATEGY_DIR = Path(os.environ.get("QLAB_PRIVATE_STRATEGIES", "/root/quant/private_strategies"))
+UPLOAD_DIR = settings.db_path.parent / "strategies"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # ---------- 认证 ----------
@@ -123,7 +131,29 @@ def equity(limit: int = 2000, user: str = Depends(current_user)) -> list[dict]:
 # ---------- 策略 ----------
 @app.get("/api/strategies")
 def strategies(user: str = Depends(current_user)) -> dict:
-    return {"active": "hs_breakout", "items": list(params_snapshot(settings).values())}
+    priv = ft_backend.list_strategies(PRIVATE_STRATEGY_DIR)
+    mine = ft_backend.list_strategies(UPLOAD_DIR / user.replace("@", "_"))
+    return {"active": "hs_breakout", "items": list(params_snapshot(settings).values()),
+            "freqtrade": {"private": priv, "mine": mine}}
+
+
+@app.post("/api/strategies/upload")
+async def upload_strategy(file: UploadFile = File(...), user: str = Depends(current_user)) -> dict:
+    """用户自己写的策略：只落盘到该用户私有目录，不进仓库、不公开。"""
+    name = os.path.basename(file.filename or "strategy.py")
+    if not name.endswith(".py") or len(name) > 64:
+        raise HTTPException(status_code=400, detail="只接受 .py 文件，文件名不超过 64 字符")
+    raw = await file.read()
+    if len(raw) > 512 * 1024:
+        raise HTTPException(status_code=400, detail="文件超过 512KB")
+    text = raw.decode("utf-8", "ignore")
+    if "class " not in text or "IStrategy" not in text:
+        raise HTTPException(status_code=400, detail="不像 freqtrade 策略：缺少 class X(IStrategy)")
+    dst_dir = UPLOAD_DIR / user.replace("@", "_")
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    (dst_dir / name).write_text(text)
+    log.info("用户 %s 上传策略 %s（%d 字节）", user, name, len(raw))
+    return {"ok": True, "file": name, "dir": str(dst_dir), "bytes": len(raw)}
 
 
 class ParamUpdate(BaseModel):
@@ -151,15 +181,23 @@ def logs(limit: int = 200, user: str = Depends(current_user)) -> list[dict]:
 
 # ---------- 回测 ----------
 class BacktestRequest(BaseModel):
+    engine: str = "freqtrade"        # freqtrade | qlab
+    strategy: str | None = None      # freqtrade 策略类名
+    scope: str = "private"           # private | mine
     pair: str = "BTC/USDT:USDT"
+    pairs: list[str] | None = None
     start: str | None = None
     end: str | None = None
     margin_per_trade: float | None = None
     leverage: float | None = None
+    stake: float | None = None
+    max_open: int | None = None
 
 
 @app.post("/api/backtest")
 def backtest(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
+    if req.engine == "freqtrade":
+        return _freqtrade_backtest(req, user)
     df = load_local(req.pair, settings.data_dir)
     if df is None:
         raise HTTPException(status_code=404, detail=f"本地没有 {req.pair} 的数据")
@@ -245,6 +283,33 @@ def dataset_download(pair: str, start: str = "2025-01-01", end: str = "2026-12-0
     result = download_dataset(pair, settings.data_dir, s_ms, e_ms, proxy=settings.okx_proxy)
     log.info("下载完成 %s", result)
     return result
+
+
+def _freqtrade_backtest(req: BacktestRequest, user: str) -> dict:
+    if not req.strategy:
+        raise HTTPException(status_code=400, detail="需要指定策略类名")
+    strategy_dir = PRIVATE_STRATEGY_DIR if req.scope == "private" else (UPLOAD_DIR / user.replace("@", "_"))
+    pairs = req.pairs or [req.pair]
+    start = req.start or "2025-01-01"
+    end = req.end or "2026-12-07"
+    timerange = f"{start.replace('-', '')}-{end.replace('-', '')}"
+    log.info("freqtrade 回测 %s %s %s~%s（操作人 %s）", req.strategy, len(pairs), start, end, user)
+    try:
+        return ft_backend.run_backtest(
+            strategy=req.strategy,
+            strategy_dir=strategy_dir,
+            pairs=pairs,
+            timerange=timerange,
+            stake=req.stake or req.margin_per_trade or settings.margin_per_trade,
+            wallet=settings.equity_usdt,
+            max_open=req.max_open or settings.max_open_trades,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="回测超时（>15分钟）")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
 
 
 @app.websocket("/ws")
