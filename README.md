@@ -18,7 +18,7 @@
 - **策略面板**：参数可在线修改并即时生效（杠杆、保证金、止损、移动止盈、趋势均线…）
 - **策略即代码**：指标、形态、信号、风控都是纯函数，可直接单测，不依赖 GUI 或框架黑盒
 - **回测引擎可切**：默认调用 **freqtrade** 作为回测后端（与实盘同引擎、数字可对齐），也可切到内置的轻量 qlab 引擎
-- **策略私有**：私有策略放在 `private_strategies/`（已 gitignore），不进仓库；Web 用户可上传自己的 `.py`，只落在 `runtime/strategies/<user>/`
+- **策略私有 + 在线编辑**：私有策略放在 `private_strategies/`（已 gitignore），不进仓库；网页里可以直接打开源码编辑并保存（保存前编译校验），普通用户只能看/改自己上传的策略
 - **同一套逻辑回测与实盘**：`Strategy -> Signal -> Broker`，回测与实盘走同一条信号通道
 - **向量化回测**：固定保证金 + 杠杆 + 止损 + 移动止盈 + 双边手续费，逐 bar 撮合
 - **Web 终端**：实时状态、权益曲线、成交列表、一键回测
@@ -93,6 +93,7 @@ docker compose up --build     # http://127.0.0.1:8000 同时提供 API 和前端
 | GET | `/api/strategies` | 策略列表与可调参数 |
 | PUT | `/api/strategies/{id}/params` | 在线修改策略参数 |
 | POST | `/api/strategies/upload` | 上传自己的 freqtrade 策略（仅存本人目录） |
+| GET/PUT | `/api/strategies/{scope}/{name}/source` | 在线读写策略源码（保存前做语法编译检查） |
 | GET | `/api/logs` | 最近日志（配合 WS 实时流） |
 | GET/PUT | `/api/config` | 读取 / 修改运行与桥接配置（密钥打码） |
 | GET | `/api/candles?source=live|local` | K 线数据，live 直连 OKX（默认），local 读本地 |

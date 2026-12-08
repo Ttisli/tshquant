@@ -106,6 +106,15 @@ export const api = {
     request<{ active: string; items: Strategy[]; freqtrade: { private: FtStrategy[]; mine: FtStrategy[] } }>(
       '/api/strategies',
     ),
+  strategySource: (scope: string, name: string) =>
+    request<{ content: string; bytes: number; editable: boolean }>(
+      `/api/strategies/${scope}/${encodeURIComponent(name)}/source`,
+    ),
+  saveStrategySource: (scope: string, name: string, content: string) =>
+    request<{ ok: boolean; bytes: number }>(`/api/strategies/${scope}/${encodeURIComponent(name)}/source`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    }),
   changePassword: (old_password: string, new_password: string) =>
     request('/api/auth/password', { method: 'POST', body: JSON.stringify({ old_password, new_password }) }),
   createBacktestJob: (body: Record<string, unknown>) =>

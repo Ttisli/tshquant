@@ -153,6 +153,51 @@ def strategies(user: str = Depends(current_user)) -> dict:
             "freqtrade": {"private": priv, "mine": mine}}
 
 
+def _strategy_path(scope: str, name: str, user: str) -> Path:
+    if not name.endswith(".py") or "/" in name or ".." in name or len(name) > 64:
+        raise HTTPException(status_code=400, detail="非法文件名")
+    if scope == "private":
+        if user != "admin":
+            raise HTTPException(status_code=403, detail="私有策略仅管理员可访问")
+        return PRIVATE_STRATEGY_DIR / name
+    if scope == "mine":
+        return UPLOAD_DIR / user.replace("@", "_") / name
+    raise HTTPException(status_code=400, detail="scope 只能是 private 或 mine")
+
+
+@app.get("/api/strategies/{scope}/{name}/source")
+def read_strategy_source(scope: str, name: str, user: str = Depends(current_user)) -> dict:
+    path = _strategy_path(scope, name, user)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return {"scope": scope, "name": name, "content": path.read_text(errors="ignore"),
+            "editable": True, "bytes": path.stat().st_size}
+
+
+class SourceBody(BaseModel):
+    content: str
+
+
+@app.put("/api/strategies/{scope}/{name}/source")
+def save_strategy_source(scope: str, name: str, body: SourceBody,
+                         user: str = Depends(current_user)) -> dict:
+    path = _strategy_path(scope, name, user)
+    text = body.content
+    if len(text.encode()) > 512 * 1024:
+        raise HTTPException(status_code=400, detail="文件超过 512KB")
+    if "IStrategy" not in text or "class " not in text:
+        raise HTTPException(status_code=400, detail="缺少 class X(IStrategy) 定义")
+    compile_ok = True
+    try:
+        compile(text, name, "exec")
+    except SyntaxError as exc:
+        compile_ok = False
+        raise HTTPException(status_code=400, detail=f"语法错误：第 {exc.lineno} 行 {exc.msg}")
+    path.write_text(text)
+    log.info("用户 %s 修改策略源码 %s/%s（%d 字节）", user, scope, name, len(text.encode()))
+    return {"ok": True, "bytes": len(text.encode()), "compiled": compile_ok}
+
+
 @app.post("/api/strategies/upload")
 async def upload_strategy(file: UploadFile = File(...), user: str = Depends(current_user)) -> dict:
     """用户自己写的策略：只落盘到该用户私有目录，不进仓库、不公开。"""

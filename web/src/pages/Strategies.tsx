@@ -33,6 +33,33 @@ export default function Strategies() {
     }
   }
 
+  const [editing, setEditing] = useState<{ scope: string; name: string } | null>(null)
+  const [code, setCode] = useState('')
+  const [dirty, setDirty] = useState(false)
+
+  async function openEditor(scope: string, name: string) {
+    try {
+      const r = await api.strategySource(scope, name)
+      setEditing({ scope, name })
+      setCode(r.content)
+      setDirty(false)
+      setMsg(null)
+    } catch (e) {
+      setMsg(String(e instanceof Error ? e.message : e))
+    }
+  }
+
+  async function saveCode() {
+    if (!editing) return
+    try {
+      const r = await api.saveStrategySource(editing.scope, editing.name, code)
+      setDirty(false)
+      setMsg(`已保存 ${editing.name}（${r.bytes} 字节），下次回测立即生效`)
+    } catch (e) {
+      setMsg(String(e instanceof Error ? e.message : e))
+    }
+  }
+
   async function upload(file: File) {
     try {
       await api.uploadStrategy(file)
@@ -59,14 +86,16 @@ export default function Strategies() {
           </label>
         </div>
         <table>
-          <thead><tr><th>策略类</th><th>文件</th><th>周期</th><th>大小</th></tr></thead>
+          <thead><tr><th>策略类</th><th>文件</th><th>周期</th><th>大小</th><th></th></tr></thead>
           <tbody>
-            {[...privateList.map((s) => ({ ...s, scope: '私有' })), ...mineList.map((s) => ({ ...s, scope: '上传' }))].map((s) => (
-              <tr key={s.scope + s.file}>
+            {[...privateList.map((s) => ({ ...s, scope: '私有', key: 'private' })),
+              ...mineList.map((s) => ({ ...s, scope: '上传', key: 'mine' }))].map((s) => (
+              <tr key={s.key + s.file}>
                 <td>{s.class} <span className="pill">{s.scope}</span></td>
                 <td>{s.file}</td>
                 <td>{s.timeframe}</td>
                 <td>{s.bytes} B</td>
+                <td><button className="ghost small" onClick={() => openEditor(s.key, s.file)}>编辑源码</button></td>
               </tr>
             ))}
             {!privateList.length && !mineList.length && <tr><td colSpan={4} className="empty">还没有策略文件</td></tr>}
@@ -106,6 +135,25 @@ export default function Strategies() {
           </div>
         </section>
       ))}
+
+      {editing && (
+        <section className="panel">
+          <div className="panel-head">
+            <h2>源码编辑 · {editing.name} {dirty && <span className="pill">未保存</span>}</h2>
+            <div className="row">
+              <button className="ghost" onClick={() => { setEditing(null); setDirty(false) }}>关闭</button>
+              <button onClick={saveCode}>保存</button>
+            </div>
+          </div>
+          <p className="muted">保存前会做语法编译检查，语法错会直接拒绝并告诉你哪一行；保存后网页回测立即用新代码。</p>
+          <textarea
+            className="code"
+            spellCheck={false}
+            value={code}
+            onChange={(e) => { setCode(e.target.value); setDirty(true) }}
+          />
+        </section>
+      )}
     </>
   )
 }

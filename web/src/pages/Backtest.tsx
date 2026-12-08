@@ -74,10 +74,7 @@ export default function Backtest() {
         <div className="panel-head">
           <h2>回测</h2>
           <div className="row">
-            <select value={engine} onChange={(e) => setEngine(e.target.value as 'freqtrade' | 'qlab')}>
-              <option value="freqtrade">freqtrade 引擎（与实盘一致）</option>
-              <option value="qlab">qlab 引擎</option>
-            </select>
+            <span className="pill on">freqtrade 引擎</span>
             {engine === 'freqtrade' ? (
               <select value={strategy} onChange={(e) => setStrategy(e.target.value)}>
                 {strategies.map((s) => <option key={s.class} value={s.class}>{s.class}</option>)}
