@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel
 
 from .auth import UserStore, current_user
 from .backtest import run_backtest
@@ -32,21 +32,30 @@ PAIRS = [
 ]
 engine = Engine(settings, PAIRS)
 app.state.users = UserStore(settings.db_path.parent / "users.sqlite3", secret="qlab-dev-secret-change-me")
+app.state.users.ensure("admin", "123456789")   # 默认账号，可在“策略-账号”里改
 
 
 # ---------- 认证 ----------
 class Credentials(BaseModel):
-    email: EmailStr
+    account: str | None = None      # 用户名或邮箱
+    email: str | None = None        # 兼容旧字段
     password: str
+
+    @property
+    def ident(self) -> str:
+        value = (self.account or self.email or "").strip()
+        if len(value) < 3:
+            raise HTTPException(status_code=400, detail="账号至少 3 位")
+        return value
 
 
 @app.post("/api/auth/register")
 def register(body: Credentials) -> dict:
     try:
-        user = app.state.users.register(body.email, body.password)
+        user = app.state.users.register(body.ident, body.password)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    token = app.state.users.login(body.email, body.password)
+    token = app.state.users.login(body.ident, body.password)
     log.info("新用户注册 %s", user["email"])
     return {"token": token, "user": user}
 
@@ -54,11 +63,11 @@ def register(body: Credentials) -> dict:
 @app.post("/api/auth/login")
 def login(body: Credentials) -> dict:
     try:
-        token = app.state.users.login(body.email, body.password)
+        token = app.state.users.login(body.ident, body.password)
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
-    log.info("用户登录 %s", body.email)
-    return {"token": token, "user": {"email": body.email.lower()}}
+    log.info("用户登录 %s", body.ident)
+    return {"token": token, "user": {"email": body.ident.lower()}}
 
 
 @app.get("/api/auth/me")

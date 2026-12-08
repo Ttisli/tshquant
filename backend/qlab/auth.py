@@ -52,9 +52,18 @@ class UserStore:
         con.row_factory = sqlite3.Row
         return con
 
+    def ensure(self, account: str, password: str) -> None:
+        """默认账号：不存在才创建。"""
+        with self._conn() as con:
+            row = con.execute("select 1 from users where email=?", (account.lower(),)).fetchone()
+        if not row:
+            self.register(account, password)
+
     def register(self, email: str, password: str) -> dict:
         if len(password) < 6:
             raise ValueError("密码至少 6 位")
+        if len(email.strip()) < 3:
+            raise ValueError("账号至少 3 位")
         with self._conn() as con:
             try:
                 con.execute("insert into users(email,password_hash,created_at) values(?,?,?)",

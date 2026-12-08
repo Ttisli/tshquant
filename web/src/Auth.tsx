@@ -3,7 +3,7 @@ import { api, auth } from './api'
 
 export default function Auth({ onDone }: { onDone: () => void }) {
   const [mode, setMode] = useState<'login' | 'register'>('login')
-  const [email, setEmail] = useState('')
+  const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -13,7 +13,7 @@ export default function Auth({ onDone }: { onDone: () => void }) {
     setBusy(true)
     setError(null)
     try {
-      const res = mode === 'login' ? await api.login(email, password) : await api.register(email, password)
+      const res = mode === 'login' ? await api.login(account, password) : await api.register(account, password)
       auth.token = res.token
       onDone()
     } catch (err) {
@@ -27,10 +27,12 @@ export default function Auth({ onDone }: { onDone: () => void }) {
     <div className="auth-wrap">
       <form className="auth-card" onSubmit={submit}>
         <h1>QuantLab</h1>
-        <p className="muted">{mode === 'login' ? '登录以查看你的策略与账本' : '创建一个账号，数据只存在这台服务器'}</p>
+        <p className="muted">
+          {mode === 'login' ? '默认账号 admin / 123456789，登录后可自行注册新账号' : '创建一个新账号，数据只存在这台服务器'}
+        </p>
         <label>
-          邮箱
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          账号 / 邮箱
+          <input value={account} onChange={(e) => setAccount(e.target.value)} required minLength={3} placeholder="admin 或 你的邮箱" />
         </label>
         <label>
           密码
