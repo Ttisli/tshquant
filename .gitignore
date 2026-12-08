@@ -11,3 +11,6 @@ data/futures/
 *.sqlite3
 .pytest_cache/
 .ruff_cache/
+egg-info/
+*.egg-info/
+tsconfig.tsbuildinfo
