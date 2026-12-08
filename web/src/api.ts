@@ -131,6 +131,21 @@ export const api = {
   resumeJob: (id: string) => request<{ paused: boolean }>(`/api/backtest/jobs/${id}/resume`, { method: 'POST' }),
   cancelJob: (id: string) => request<{ canceled: boolean }>(`/api/backtest/jobs/${id}/cancel`, { method: 'POST' }),
   backtestHistory: () => request<HistoryItem[]>('/api/backtest/history'),
+  exportTrades: async (id: string) => {
+    const res = await fetch(`/api/backtest/jobs/${id}/trades.xlsx`, {
+      headers: auth.token ? { Authorization: `Bearer ${auth.token}` } : {},
+    })
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail ?? '导出失败')
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `backtest_${id}_trades.xlsx`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 4000)
+  },
   historyItem: (id: string) => request<Record<string, any>>(`/api/backtest/history/${id}`),
   uploadStrategy: async (file: File) => {
     const form = new FormData()

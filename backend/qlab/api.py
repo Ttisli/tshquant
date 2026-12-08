@@ -717,6 +717,77 @@ def cancel_job(job_id: str, user: str = Depends(current_user)) -> dict:
     return {"canceled": True}
 
 
+def _job_result(job_id: str) -> tuple[dict, dict]:
+    """取出任务（内存里优先，其次历史文件），返回 (job, result)。"""
+    job = JOBS.get(job_id)
+    if job and job.get("result"):
+        return job, job["result"]
+    path = HISTORY_DIR / f"{job_id}.json"
+    if path.exists():
+        return job or {}, json.loads(path.read_text())
+    raise HTTPException(status_code=404, detail="没有这次回测的结果")
+
+
+@app.get("/api/backtest/jobs/{job_id}/trades.xlsx")
+def export_trades(job_id: str, user: str = Depends(current_user)):
+    """把这次回测的每笔成交导出 Excel（时间精确到秒、买卖、盈亏、收益率）。"""
+    from fastapi.responses import Response
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    job, result = _job_result(job_id)
+    req = (job.get("request") or {})
+    stake = float(req.get("stake") or req.get("margin_per_trade") or 150.0)
+    trades = result.get("trades") or []
+
+    def ts(value) -> str:
+        v = int(value or 0)
+        if v <= 0:
+            return ""
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(v / 1000))
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "交易详情"
+    ws.append([f"{result.get('strategy') or req.get('strategy') or ''} 回测成交明细"])
+    ws["A1"].font = Font(bold=True, size=13)
+    ws.append([f"区间 {req.get('start') or ''} ~ {req.get('end') or ''}　本金 "
+               f"{req.get('wallet') or ''}U　每笔 {stake:g}U　最多持仓 {req.get('max_open') or ''}　"
+               f"共 {len(trades)} 笔"])
+    ws.append([])
+    header = ["开仓时间", "平仓时间", "交易对", "方向", "开仓价", "平仓价",
+              "盈亏 U", "盈亏 %", "离场原因"]
+    ws.append(header)
+    for c in range(1, len(header) + 1):
+        cell = ws.cell(ws.max_row, c)
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill("solid", fgColor="EEF3FF")
+        cell.alignment = Alignment(horizontal="center")
+    for t in trades:
+        pnl = float(t.get("pnl") or 0)
+        ws.append([
+            ts(t.get("entry_ts")), ts(t.get("exit_ts")),
+            str(t.get("pair") or "").replace(":USDT", ""),
+            "卖" if t.get("side") == "short" else "买",
+            float(t.get("entry_price") or 0), float(t.get("exit_price") or 0),
+            round(pnl, 2),
+            round(pnl / stake * 100, 3) if stake else 0,
+            t.get("reason") or "",
+        ])
+    for i, width in enumerate([20, 20, 12, 8, 12, 12, 10, 10, 16], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = width
+    ws.freeze_panes = "A5"
+
+    import io
+    buf = io.BytesIO()
+    wb.save(buf)
+    name = f"{(result.get('strategy') or 'backtest')}_{job_id}_trades.xlsx"
+    return Response(content=buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @app.get("/api/backtest/history")
 def backtest_history(user: str = Depends(current_user)) -> list[dict]:
     return _history_load()

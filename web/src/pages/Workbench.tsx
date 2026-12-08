@@ -369,6 +369,10 @@ export default function Workbench() {
                 <button className="jqbtn" onClick={() => setGroupDay(!groupDay)}>
                   {groupDay ? '平铺显示' : 'Group by day'}
                 </button>
+                <button className="jqbtn" disabled={!job?.id || !trades.length}
+                  onClick={() => job && api.exportTrades(job.id).catch((e) => setMsg(String(e)))}>
+                  导出 Excel
+                </button>
                 <span className="jq-hint">共 {trades.length} 笔 · {Object.keys(r?.by_pair ?? {}).length} 个币种</span>
               </div>
               <table className="jq-table">
@@ -455,7 +459,7 @@ function TradeRow({ t }: { t: any }) {
       <td>{fmtTs(t.entry_ts, t.entry_date)}</td>
       <td>{fmtTs(t.exit_ts, t.exit_date)}</td>
       <td>{String(t.pair).replace(':USDT', '')}</td>
-      <td>买</td>
+      <td>{t.side === 'short' ? '卖' : '买'}</td>
       <td>{Number(t.entry_price).toFixed(2)}</td>
       <td>{Number(t.exit_price).toFixed(2)}</td>
       <td className={pnl >= 0 ? 'num-pos' : 'num-neg'}>{pnl.toFixed(2)}</td>

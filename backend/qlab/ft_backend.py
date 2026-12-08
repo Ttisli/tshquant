@@ -226,7 +226,8 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
             "equity": curve,
             "trades": [
                 {
-                    "pair": t.get("pair"), "side": "long",
+                    "pair": t.get("pair"),
+                    "side": "short" if t.get("is_short") else "long",
                     "entry_price": t.get("open_rate"), "exit_price": t.get("close_rate"),
                     "pnl": round(float(t.get("profit_abs") or 0), 2),
                     "reason": t.get("exit_reason"),
