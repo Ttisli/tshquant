@@ -103,19 +103,19 @@ docker compose up --build     # http://127.0.0.1:8000 同时提供 API 和前端
 | POST | `/api/datasets/download` | 增量补 K 线：`{pairs,start,end,bar}`，只抓缺口并合并去重，绝不覆盖已有数据 |
 | GET | `/api/datasets/jobs[/{id}]` | 补数据后台任务进度（多币种逐币推进） |
 | GET | `/api/health` | 存活探针（无需登录） |
-| GET | `/api/status` | 运行状态、权益、持仓、最近错误 |
-| POST | `/api/engine/start` `/api/engine/stop` | 启停引擎 |
-| POST | `/api/backtest` | 同步回测，`engine=freqtrade` 调用 freqtrade；`engine=qlab` 用内置实现 |
+| GET | `/api/status` | 交易机器人状态（策略、权益、可用、持仓） |
+| GET/POST | `/api/bot` `/api/bot/start` `/api/bot/stop` `/api/bot/strategies` | 交易机器人：任选策略在 OKX 模拟盘实单运行 |
+| POST | `/api/strategies/new` | 新建策略（生成 freqtrade 骨架，可直接回测和实盘） |
+| POST | `/api/backtest` | 同步回测，统一调用 freqtrade（与机器人同一份策略代码） |
 | POST/GET | `/api/backtest/jobs[/{id}]` | 异步回测任务：提交后切页面/刷新都不丢，轮询取结果 |
 | POST | `/api/auth/password` | 登录后修改密码（校验原密码） |
-| GET | `/api/trades` `/api/signals` `/api/equity` | 账本查询 |
 | WS | `/ws?token=<token>` | 每 3 秒推送状态 + 最近 40 条日志 |
 
 ## 配置项
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `QLAB_MODE` | `paper` | `paper` / `okx_demo` / `okx_live` |
+| `QLAB_MODE` | `okx_demo` | 交易统一走 freqtrade 机器人，这里是交易所环境 |
 | `QLAB_EQUITY_USDT` | 1000 | 初始权益 |
 | `QLAB_MARGIN_PER_TRADE` | 150 | 每笔保证金 |
 | `QLAB_LEVERAGE` | 5 | 杠杆 |
