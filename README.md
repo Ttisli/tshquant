@@ -11,7 +11,7 @@
 
 - **账号体系**：默认账号 `admin / 123456789`，支持用户名或邮箱登录，可继续注册新号（PBKDF2 + HMAC token，全标准库）
 - **Web 终端**：总览 / 策略 / 行情 / 数据 / 回测 / 日志 / 设置 七个板块
-- **行情查看**：任意币种的 5 分钟 K 线蜡烛图（SVG 自绘，带成交量）
+- **行情查看**：任意币种的 5 分钟 K 线蜡烛图（SVG 自绘，带成交量），默认直连 OKX 实时，5 秒自动刷新，接口异常自动回落本地数据
 - **数据管理**：列出本地所有数据集与覆盖区间，一键从 OKX 补数据落盘
 - **在线配置**：运行模式、本金、保证金、杠杆、止损、移动止盈、OKX 密钥（打码回显）都能在网页改，保存即生效
 - **日志看板**：内存环形缓冲 + WebSocket 实时推送到页面，支持按级别过滤
@@ -92,7 +92,7 @@ docker compose up --build     # http://127.0.0.1:8000 同时提供 API 和前端
 | PUT | `/api/strategies/{id}/params` | 在线修改策略参数 |
 | GET | `/api/logs` | 最近日志（配合 WS 实时流） |
 | GET/PUT | `/api/config` | 读取 / 修改运行与桥接配置（密钥打码） |
-| GET | `/api/candles` | 指定币种的 K 线（用于蜡烛图） |
+| GET | `/api/candles?source=live|local` | K 线数据，live 直连 OKX（默认），local 读本地 |
 | GET | `/api/datasets` | 本地数据集清单（根数、起止、大小） |
 | POST | `/api/datasets/download` | 从 OKX 拉取历史 K 线并落盘 |
 | GET | `/api/health` | 存活探针（无需登录） |

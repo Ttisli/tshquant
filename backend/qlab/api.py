@@ -17,6 +17,7 @@ from .data import load_local, slice_range
 from .engine import Engine
 from .logs import ring, setup_logging
 from .datasets import download as download_dataset
+from .live import fetch_candles as live_candles
 from .datasets import scan as scan_datasets
 from .runtime_config import RuntimeConfig
 from .strategies import params_snapshot
@@ -198,13 +199,28 @@ def write_config(body: dict, user: str = Depends(current_user)) -> dict:
 
 # ---------- 行情 ----------
 @app.get("/api/candles")
-def candles(pair: str = "BTC/USDT:USDT", limit: int = 300, user: str = Depends(current_user)) -> dict:
+def candles(pair: str = "BTC/USDT:USDT", limit: int = 300, source: str = "live",
+            user: str = Depends(current_user)) -> dict:
+    """source=live 直连 OKX（默认），source=local 读本地数据集。"""
+    if source == "live":
+        try:
+            return live_candles(pair, limit=limit, proxy=settings.okx_proxy)
+        except Exception as exc:  # 网络异常时回落到本地，前端能看到 stale 标记
+            log.warning("实时行情失败，回落本地：%s", exc)
+            local = _local_candles(pair, limit)
+            local["source"] = "local-fallback"
+            local["warning"] = str(exc)[:120]
+            return local
+    return _local_candles(pair, limit)
+
+
+def _local_candles(pair: str, limit: int) -> dict:
     df = load_local(pair, settings.data_dir)
     if df is None:
         raise HTTPException(status_code=404, detail="本地没有该交易对的数据")
     tail = df.tail(limit)
     return {
-        "pair": pair,
+        "pair": pair, "source": "local",
         "bars": [{"t": d.strftime("%m-%d %H:%M"), "o": round(o, 6), "h": round(h, 6),
                   "l": round(l, 6), "c": round(c, 6), "v": round(v, 2)}
                  for d, o, h, l, c, v in zip(tail["date"], tail["open"], tail["high"],
