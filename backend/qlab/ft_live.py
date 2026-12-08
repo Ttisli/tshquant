@@ -1,0 +1,349 @@
+"""交易机器人：把 freqtrade `trade` 当子进程跑起来，策略在网页上选。
+
+- 用的就是回测那套策略类（FP_W3L5 或用户自己上传的），指标、止损、移动止盈全部一致，
+  不会出现「回测一套、实盘另一套」。
+- OKX 模拟盘：ccxt 头里带 x-simulated-trading，走本地代理。
+- 状态、持仓、收益从 freqtrade 自己的 REST api_server 读，成交明细读它的 sqlite。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+import sqlite3
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+FREQTRADE_BIN = os.environ.get("QLAB_FREQTRADE_BIN", "/usr/local/bin/freqtrade")
+DATA_ROOT = Path(os.environ.get("QLAB_FT_DATA", "/root/quant/freqtrade/user_data/data/okx"))
+PROXY = os.environ.get("QLAB_OKX_PROXY", "http://127.0.0.1:10808")
+CONFIG_FALLBACK = Path("/root/quant/freqtrade/config_fut10_live.json")   # 老链路里的 OKX 模拟盘密钥
+
+RUNTIME = Path(__file__).resolve().parent.parent / "runtime"
+CONFIG_PATH = RUNTIME / "bot_config.json"
+DB_PATH = RUNTIME / "bot_trades.sqlite"
+LOG_PATH = RUNTIME / "bot.log"
+API_PORT = 8099
+API_USER = "qlab"
+API_PASSWORD = "qlab-bot-local"
+
+log = logging.getLogger("qlab.bot")
+
+
+def _ccxt_conf() -> dict:
+    conf: dict = {"timeout": 60000, "enableRateLimit": True,
+                  "wsProxy": PROXY or None,
+                  # demo 交易的密钥不能读 /asset/currencies，关掉这个一次性的币种表请求
+                  "has": {"fetchCurrencies": False},
+                  "options": {"fetchMarkets": {"types": ["spot", "swap"]}}}
+    if PROXY:
+        conf["httpsProxy"] = PROXY
+    return conf
+
+
+def load_keys(runtime_snapshot: dict | None = None) -> tuple[str, str, str]:
+    """优先用网页里配置的 OKX 密钥，没有就沿用老 freqtrade 配置里的模拟盘密钥。"""
+    snap = runtime_snapshot or {}
+    key = str(snap.get("okx_api_key") or "").strip()
+    secret = str(snap.get("okx_api_secret") or "").strip()
+    pwd = str(snap.get("okx_api_passphrase") or "").strip()
+    if any(v.startswith("******") for v in (key, secret, pwd)):   # 打码值不能用
+        key = secret = pwd = ""
+    if key and secret and pwd:
+        return key, secret, pwd
+    try:
+        old = json.loads(CONFIG_FALLBACK.read_text())
+        ex = old.get("exchange", {})
+        if ex.get("key"):
+            return ex["key"], ex["secret"], ex.get("password", "")
+    except Exception:
+        pass
+    return "", "", ""
+
+
+def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool,
+                 keys: tuple[str, str, str], timeframe: str = "5m") -> Path:
+    key, secret, pwd = keys
+    conf = {
+        "max_open_trades": max_open,
+        "stake_currency": "USDT",
+        "stake_amount": stake,
+        "tradable_balance_ratio": 0.99,
+        "fiat_display_currency": "",   # 空着就不去连 coingecko（本机出网只有代理，会卡住）
+        "dry_run": dry_run,
+        "dry_run_wallet": 1000,
+        "cancel_open_orders_on_exit": False,
+        "trading_mode": "futures",
+        "margin_mode": "isolated",
+        "unfilledtimeout": {"entry": 10, "exit": 10, "unit": "minutes"},
+        "entry_pricing": {"price_side": "other", "use_order_book": False},
+        "exit_pricing": {"price_side": "other", "use_order_book": False},
+        "exchange": {
+            "name": "okx",
+            "key": key,
+            "secret": secret,
+            "password": pwd,
+            "ccxt_config": {**_ccxt_conf(), "headers": {"x-simulated-trading": "1"}} if not dry_run
+            else _ccxt_conf(),
+            "ccxt_async_config": {**_ccxt_conf(), "headers": {"x-simulated-trading": "1"}} if not dry_run
+            else _ccxt_conf(),
+            "enable_ws": False,       # 代理环境下 WS 直连会卡死在 SYN-SENT，只用 REST
+            "pair_whitelist": pairs,
+            "pair_blacklist": [],
+        },
+        "pairlists": [{"method": "StaticPairList"}],
+        "telegram": {"enabled": False, "token": "", "chat_id": ""},
+        "api_server": {
+            "enabled": True,
+            "listen_ip_address": "127.0.0.1",
+            "listen_port": API_PORT,
+            "verbosity": "error",
+            "enable_openapi": False,
+            "jwt_secret_key": "qlab-bot-jwt-secret-key-32-chars-xx",
+            "ws_token": "qlab-bot-ws-token-32-chars-xxxxxx",
+            "CORS_origins": [],
+            "username": API_USER,
+            "password": API_PASSWORD,
+        },
+        "bot_name": "qlab-bot",
+        "initial_state": "running",
+        "force_entry_enable": False,
+        "internals": {"process_throttle_secs": 5},
+    }
+    RUNTIME.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(conf, ensure_ascii=False, indent=1))
+    return CONFIG_PATH
+
+
+class BotManager:
+    """单实例的 freqtrade 子进程管理器。"""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.pid: int | None = None
+        self.info: dict = {}
+        self.lock = threading.Lock()
+        self._token: str | None = None
+        self._token_at: float = 0.0
+        self._adopt()
+
+    def _adopt(self) -> None:
+        """网页服务重启后，把还在跑的 freqtrade 子进程接管回来。"""
+        try:
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    cmd = (entry / "cmdline").read_bytes().decode(errors="replace")
+                except Exception:
+                    continue
+                if "freqtrade" not in cmd or str(CONFIG_PATH) not in cmd:
+                    continue
+                parts = cmd.split("\x00")
+                strat = parts[parts.index("--strategy") + 1] if "--strategy" in parts else ""
+                pairs, stake, max_open, dry = [], 150.0, 10, False
+                try:
+                    conf = json.loads(CONFIG_PATH.read_text())
+                    pairs = conf["exchange"]["pair_whitelist"]
+                    stake = float(conf["stake_amount"])
+                    max_open = int(conf["max_open_trades"])
+                    dry = bool(conf["dry_run"])
+                except Exception:
+                    pass
+                self.pid = int(entry.name)
+                self.info = {"strategy": strat, "pairs": pairs, "stake": stake,
+                             "max_open": max_open, "dry_run": dry, "adopted": True,
+                             "mode": "dry_run" if dry else "okx_demo"}
+                log.info("接管已在运行的机器人 pid=%s 策略=%s", self.pid, strat)
+                return
+        except Exception:
+            pass
+
+    # ---------- 生命周期 ----------
+    def start(self, *, strategy: str, strategy_path: Path, pairs: list[str], stake: float,
+              max_open: int, dry_run: bool, keys: tuple[str, str, str]) -> dict:
+        with self.lock:
+            if self.proc and self.proc.poll() is None:
+                raise RuntimeError("机器人已经在跑了，先停止")
+            strategy_path = Path(strategy_path)
+            if not (strategy_path / f"{strategy}.py").exists():
+                raise FileNotFoundError(f"策略文件不存在：{strategy_path / (strategy + '.py')}")
+            cfg = write_config(pairs=pairs, stake=stake, max_open=max_open,
+                               dry_run=dry_run, keys=keys)
+            DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            userdir = DATA_ROOT.parent.parent   # .../user_data
+            cmd = [FREQTRADE_BIN, "trade", "--config", str(cfg),
+                   "--userdir", str(userdir),
+                   "--strategy", strategy, "--strategy-path", str(strategy_path),
+                   "--db-url", f"sqlite:///{DB_PATH}",
+                   "--datadir", str(DATA_ROOT), "--logfile", str(LOG_PATH)]
+            env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+            if PROXY:                     # 兜底：freqtrade 里有些直连 requests（如汇率）也走代理
+                env.setdefault("HTTP_PROXY", PROXY)
+                env.setdefault("HTTPS_PROXY", PROXY)
+            LOG_PATH.write_text("")
+            out = open(RUNTIME / "bot_stdout.log", "ab", buffering=0)
+            self.proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env,
+                                         start_new_session=True)
+            self.pid = self.proc.pid
+            self._token = None
+            self.info = {"strategy": strategy, "strategy_path": str(strategy_path),
+                         "pairs": pairs, "stake": stake, "max_open": max_open,
+                         "dry_run": dry_run, "started": time.time(), "pid": self.proc.pid,
+                         "config": str(cfg), "mode": "dry_run" if dry_run else "okx_demo"}
+            log.info("机器人启动 %s（%s，%s 个币，每笔 %sU）pid=%s", strategy,
+                     self.info["mode"], len(pairs), stake, self.proc.pid)
+            return self.info
+
+    def stop(self) -> dict:
+        with self.lock:
+            if not self.running():
+                self.proc = None
+                self.pid = None
+                return {"stopped": False, "reason": "没在跑"}
+            if self.proc is None:
+                import signal
+                pid = self.pid
+                os.kill(pid, signal.SIGTERM)
+                for _ in range(50):
+                    if not Path(f"/proc/{pid}").exists():
+                        break
+                    time.sleep(0.5)
+                self.pid = None
+                log.info("机器人已停止 pid=%s（接管进程）", pid)
+                return {"stopped": True, "pid": pid}
+            pid = self.proc.pid
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            self.proc = None
+            log.info("机器人已停止 pid=%s", pid)
+            return {"stopped": True, "pid": pid}
+
+    def running(self) -> bool:
+        if self.proc is not None:
+            return self.proc.poll() is None
+        if self.pid:
+            return Path(f"/proc/{self.pid}").exists()
+        return False
+
+    # ---------- 状态 ----------
+    def _api(self, path: str, method: str = "GET", body: dict | None = None) -> dict | None:
+        import httpx
+
+        token = self._token
+        if not token or time.time() - self._token_at > 1500:
+            try:
+                auth = base64.b64encode(f"{API_USER}:{API_PASSWORD}".encode()).decode()
+                r = httpx.post(f"http://127.0.0.1:{API_PORT}/api/v1/token/login",
+                               headers={"Authorization": f"Basic {auth}"}, timeout=8)
+                token = r.json().get("access_token")
+                self._token, self._token_at = token, time.time()
+            except Exception:
+                return None
+        try:
+            r = httpx.request(method, f"http://127.0.0.1:{API_PORT}{path}",
+                              headers={"Authorization": f"Bearer {token}"},
+                              json=body, timeout=10)
+            if r.status_code == 401:
+                self._token = None
+                return None
+            return r.json()
+        except Exception:
+            return None
+
+    def open_trades(self) -> list[dict]:
+        data = self._api("/api/v1/status")
+        if not data:
+            return []
+        out = []
+        for t in data:
+            out.append({
+                "pair": t.get("pair"), "amount": t.get("amount"),
+                "open_rate": t.get("open_rate"), "current_rate": t.get("current_rate"),
+                "profit_abs": round(float(t.get("profit_abs") or 0), 3),
+                "profit_pct": round(float(t.get("profit_pct") or 0) * 100, 2),
+                "open_date": t.get("open_date"), "stake": t.get("stake_amount"),
+                "leverage": t.get("leverage"), "is_short": t.get("is_short"),
+            })
+        return out
+
+    def profit(self) -> dict:
+        data = self._api("/api/v1/profit")
+        if not data:
+            return {}
+        return {
+            "closed_trades": data.get("closed_trade_count"),
+            "profit_closed_abs": round(float(data.get("profit_closed_coin") or 0), 2),
+            "profit_closed_pct": round(float(data.get("profit_closed_percent") or 0), 2),
+            "profit_all_abs": round(float(data.get("profit_all_coin") or 0), 2),
+            "profit_all_pct": round(float(data.get("profit_all_percent") or 0), 2),
+            "winrate": round(float(data.get("winrate") or 0) * 100, 1),
+        }
+
+    def balance(self) -> dict:
+        data = self._api("/api/v1/balance")
+        if not data:
+            return {}
+        total = float(data.get("total") or 0)
+        stake = str(data.get("stake") or "USDT")
+        free = 0.0
+        for cur in data.get("currencies") or []:
+            if cur.get("currency") == stake:
+                free = float(cur.get("free") or 0)
+                break
+        return {"balance": round(total, 2), "available": round(free, 2),
+                "stake": stake, "symbol": data.get("symbol"),
+                "starting_capital": round(float(data.get("starting_capital") or 0), 2)}
+
+    def closed_trades(self, limit: int = 30) -> list[dict]:
+        if not DB_PATH.exists():
+            return []
+        try:
+            con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+            rows = con.execute(
+                "select pair, open_date, close_date, open_rate, close_rate, stake_amount, "
+                "close_profit, close_profit_abs, exit_reason, leverage from trades "
+                "where is_open=0 order by close_date desc limit ?", (limit,)).fetchall()
+            con.close()
+        except Exception:
+            return []
+        return [{"pair": r[0], "open_date": r[1], "close_date": r[2], "open_rate": r[3],
+                 "close_rate": r[4], "stake": r[5], "profit_pct": round(float(r[6] or 0) * 100, 2),
+                 "profit_abs": round(float(r[7] or 0), 3), "exit_reason": r[8], "leverage": r[9]}
+                for r in rows]
+
+    def log_tail(self, lines: int = 60) -> list[str]:
+        if not LOG_PATH.exists():
+            return []
+        try:
+            text = LOG_PATH.read_text(errors="replace").splitlines()
+        except Exception:
+            return []
+        out = []
+        for line in text[-lines:]:
+            line = re.sub(r"^\S+ - \S+ - \d+ - [\w.]+ - ", "", line)
+            out.append(line[:300])
+        return out
+
+    def snapshot(self) -> dict:
+        alive = self.running()
+        snap = {
+            "running": alive,
+            "info": self.info,
+            "pid": self.pid,
+            "open_trades": self.open_trades() if alive else [],
+            "profit": self.profit() if alive else {},
+            "balance": self.balance() if alive else {},
+            "closed": self.closed_trades(),
+            "log": self.log_tail(),
+        }
+        if not alive and self.info:
+            snap["info"] = {**self.info, "stopped": True}
+        return snap

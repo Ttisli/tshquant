@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import Auth from './Auth'
+import Bot from './pages/Bot'
 import Dashboard from './pages/Dashboard'
 import Data from './pages/Data'
 import Logs from './pages/Logs'
@@ -9,10 +10,11 @@ import Strategies from './pages/Strategies'
 import Workbench from './pages/Workbench'
 import { LogLine, Status, Trade, api, auth, wsUrl } from './api'
 
-type Tab = 'workbench' | 'dashboard' | 'market' | 'data' | 'strategies' | 'logs' | 'settings'
+type Tab = 'workbench' | 'bot' | 'dashboard' | 'market' | 'data' | 'strategies' | 'logs' | 'settings'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'workbench', label: '回测工作台' },
+  { id: 'bot', label: '交易机器人' },
   { id: 'dashboard', label: '实盘总览' },
   { id: 'market', label: '行情' },
   { id: 'data', label: '数据' },
@@ -98,7 +100,8 @@ export default function App() {
 
       {tab === 'workbench' ? <Workbench /> : (
         <div className="page">
-          {tab === 'dashboard' && <Dashboard status={status} trades={trades} />}
+          {tab === 'bot' && <Bot />}
+        {tab === 'dashboard' && <Dashboard status={status} trades={trades} />}
           {tab === 'market' && <Market pairs={status?.pairs ?? ['BTC/USDT:USDT']} />}
           {tab === 'data' && <Data />}
           {tab === 'strategies' && <Strategies />}

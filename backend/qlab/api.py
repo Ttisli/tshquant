@@ -24,6 +24,7 @@ from .logs import ring, setup_logging
 from .datasets import BAR_MS, download as download_dataset
 from .live import fetch_candles as live_candles
 from . import ft_backend
+from .ft_live import BotManager, load_keys as ft_live_load_keys
 from .datasets import scan as scan_datasets
 from .runtime_config import RuntimeConfig
 from .strategies import params_snapshot
@@ -44,6 +45,7 @@ engine = Engine(settings, PAIRS)
 app.state.users = UserStore(settings.db_path.parent / "users.sqlite3", secret="qlab-dev-secret-change-me")
 app.state.users.ensure("admin", "123456789")   # 默认账号，可在“策略-账号”里改
 app.state.runtime = RuntimeConfig(settings.db_path.parent / "config.json", settings)
+app.state.bot = BotManager()          # 交易机器人：freqtrade trade 子进程，策略可切换
 
 # 私有策略目录（不进仓库，也不对外提供源码下载）
 PRIVATE_STRATEGY_DIR = Path(os.environ.get("QLAB_PRIVATE_STRATEGIES", "/root/quant/private_strategies"))
@@ -439,6 +441,72 @@ def dataset_job(job_id: str, user: str = Depends(current_user)) -> dict:
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在")
     return job
+
+
+# ---------- 交易机器人（策略可选，默认 OKX 模拟盘） ----------
+class BotStartRequest(BaseModel):
+    strategy: str
+    scope: str = "private"
+    pairs: list[str] = Field(default_factory=list)
+    stake: float = 150.0
+    max_open: int = 10
+    dry_run: bool = False
+
+
+def _bot_strategy_dir(scope: str, user: str) -> Path:
+    if scope == "private":
+        return PRIVATE_STRATEGY_DIR
+    if scope == "mine":
+        return UPLOAD_DIR / user.replace("@", "_")
+    raise HTTPException(status_code=400, detail="scope 只能是 private 或 mine")
+
+
+@app.get("/api/bot")
+def bot_status(user: str = Depends(current_user)) -> dict:
+    return app.state.bot.snapshot()
+
+
+@app.get("/api/bot/strategies")
+def bot_strategies(user: str = Depends(current_user)) -> dict:
+    """可选的策略：私有目录 + 当前用户上传的目录。"""
+    items = []
+    for scope, path in (("private", PRIVATE_STRATEGY_DIR),
+                        ("mine", UPLOAD_DIR / user.replace("@", "_"))):
+        for item in ft_backend.list_strategies(path):
+            items.append({**item, "scope": scope})
+    return {"items": items,
+            "current": (app.state.bot.info or {}).get("strategy"),
+            "running": app.state.bot.running()}
+
+
+@app.post("/api/bot/start")
+def bot_start(req: BotStartRequest, user: str = Depends(current_user)) -> dict:
+    pairs = req.pairs or [p for p in PAIRS]
+    keys = ft_live_load_keys({"okx_api_key": settings.okx_api_key,
+                              "okx_api_secret": settings.okx_api_secret,
+                              "okx_api_passphrase": settings.okx_api_passphrase})
+    if not req.dry_run and not all(keys):
+        raise HTTPException(status_code=400,
+                            detail="OKX 密钥不完整，先在「设置」里填 key/secret/passphrase")
+    try:
+        info = app.state.bot.start(strategy=req.strategy,
+                                   strategy_path=_bot_strategy_dir(req.scope, user),
+                                   pairs=pairs, stake=req.stake, max_open=req.max_open,
+                                   dry_run=req.dry_run, keys=keys)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    log.info("机器人启动 %s（%s，%s 个币，操作人 %s）", req.strategy,
+             "dry_run" if req.dry_run else "okx_demo", len(pairs), user)
+    return info
+
+
+@app.post("/api/bot/stop")
+def bot_stop(user: str = Depends(current_user)) -> dict:
+    result = app.state.bot.stop()
+    log.info("机器人停止（操作人 %s）：%s", user, result)
+    return result
 
 
 # ---------- 异步回测任务（切页面/刷新都不丢） ----------

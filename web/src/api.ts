@@ -149,6 +149,49 @@ export function wsUrl(): string {
 
 export type RuntimeConfig = Record<string, string | number | boolean>
 
+export type BotTrade = {
+  pair: string
+  amount?: number
+  open_rate?: number
+  current_rate?: number
+  profit_abs?: number
+  profit_pct?: number
+  open_date?: string
+  stake?: number
+  leverage?: number | null
+  close_rate?: number
+  close_date?: string
+  exit_reason?: string
+}
+
+export type BotSnapshot = {
+  running: boolean
+  pid: number | null
+  info: Record<string, any>
+  open_trades: BotTrade[]
+  profit: Record<string, any>
+  balance: { balance?: number; available?: number; symbol?: string } | Record<string, never>
+  closed: BotTrade[]
+  log: string[]
+}
+
+export type BotStrategy = { class: string; file: string; timeframe: string; bytes: number; scope: string }
+
+export const botApi = {
+  status: () => request<BotSnapshot>('/api/bot'),
+  strategies: () =>
+    request<{ items: BotStrategy[]; current: string | null; running: boolean }>('/api/bot/strategies'),
+  start: (body: {
+    strategy: string
+    scope: string
+    pairs: string[]
+    stake: number
+    max_open: number
+    dry_run: boolean
+  }) => request<Record<string, any>>('/api/bot/start', { method: 'POST', body: JSON.stringify(body) }),
+  stop: () => request<Record<string, any>>('/api/bot/stop', { method: 'POST' }),
+}
+
 export const configApi = {
   get: () => request<RuntimeConfig>('/api/config'),
   save: (values: RuntimeConfig) => request<RuntimeConfig>('/api/config', { method: 'PUT', body: JSON.stringify(values) }),
