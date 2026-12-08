@@ -66,6 +66,42 @@ def ensure_gateway() -> bool:
     return False
 
 
+def available_pairs(demo: bool = True) -> set[str]:
+    """查交易所当前能交易的永续合约，返回形如 BTC/USDT:USDT 的集合。"""
+    import httpx
+
+    headers = {"x-simulated-trading": "1"} if demo else {}
+    for verify in (True, False):
+        for attempt in range(3):
+            try:
+                with httpx.Client(timeout=20, proxy=PROXY or None, verify=verify,
+                                  trust_env=False) as c:
+                    r = c.get("https://www.okx.com/api/v5/public/instruments",
+                              params={"instType": "SWAP"}, headers=headers)
+                    data = r.json().get("data") or []
+                out = set()
+                for item in data:
+                    inst = item.get("instId", "")
+                    parts = inst.split("-")
+                    if len(parts) == 3 and parts[1] == "USDT":
+                        out.add(f"{parts[0]}/USDT:USDT")
+                if out:
+                    return out
+            except Exception:
+                time.sleep(0.4)
+    return set()
+
+
+def filter_pairs(pairs: list[str], demo: bool = True) -> tuple[list[str], list[str]]:
+    """把交易所根本没有的合约剔掉，避免启动时刷一堆 Removing it from whitelist。"""
+    live = available_pairs(demo)
+    if not live:
+        return pairs, []
+    kept = [p for p in pairs if p in live]
+    dropped = [p for p in pairs if p not in live]
+    return kept or pairs, dropped
+
+
 def _ccxt_conf() -> dict:
     conf: dict = {"timeout": 60000, "enableRateLimit": True,
                   "wsProxy": PROXY or None,
@@ -328,6 +364,9 @@ class BotManager:
             if not (strategy_path / f"{strategy}.py").exists():
                 raise FileNotFoundError(f"策略文件不存在：{strategy_path / (strategy + '.py')}")
             GATEWAY_OK[0] = ensure_gateway()
+            pairs, dropped = filter_pairs(pairs, demo=not dry_run)
+            if dropped:
+                log.info("启动前剔除 %s 个交易所没有的合约：%s", len(dropped), ", ".join(dropped))
             if not GATEWAY_OK[0]:
                 log.warning("本地网关没起来，退回直连 OKX（并发高时可能报 ExchangeNotAvailable）")
             cfg = write_config(pairs=pairs, stake=stake, max_open=max_open,
@@ -354,6 +393,7 @@ class BotManager:
             self.info = {"strategy": strategy, "strategy_path": str(strategy_path),
                          "pairs": pairs, "stake": stake, "max_open": max_open,
                          "dry_run": dry_run, "started": time.time(), "pid": self.proc.pid,
+                         "dropped": dropped,
                          "config": str(cfg), "mode": "dry_run" if dry_run else "okx_demo"}
             log.info("机器人启动 %s（%s，%s 个币，每笔 %sU）pid=%s", strategy,
                      self.info["mode"], len(pairs), stake, self.proc.pid)

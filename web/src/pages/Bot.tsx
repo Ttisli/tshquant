@@ -153,8 +153,8 @@ export default function Bot() {
         {running && (
           <div className="jq-hint" style={{ marginBottom: 6 }}>
             运行中：实际生效 {(snap?.whitelist ?? []).length} 个币
-            {info.pairs && info.pairs.length !== (snap?.whitelist ?? []).length
-              ? `（启动时选了 ${info.pairs.length} 个，不支持的已被交易所剔除）` : ''}
+            {(info.dropped ?? []).length
+              ? `（已自动剔除 ${info.dropped.length} 个模拟盘没有的：${(info.dropped as string[]).join('、')}）` : ''}
           </div>
         )}
         <div className="pairgrid">
