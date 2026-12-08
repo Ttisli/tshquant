@@ -252,6 +252,7 @@ class BacktestRequest(BaseModel):
     margin_per_trade: float | None = None
     leverage: float | None = None
     stake: float | None = None
+    wallet: float | None = None
     max_open: int | None = None
 
 
@@ -394,7 +395,8 @@ def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
                 raise RuntimeError("本地没有该交易对的数据")
             df = slice_range(df, req.start, req.end)
             s = settings.model_copy(update={"margin_per_trade": req.margin_per_trade or settings.margin_per_trade,
-                                            "leverage": req.leverage or settings.leverage})
+                                            "leverage": req.leverage or settings.leverage,
+                                            "equity_usdt": req.wallet or settings.equity_usdt})
             res = run_backtest(df, s)
             result = {
                 "engine": "qlab",
@@ -454,7 +456,7 @@ def _freqtrade_backtest(req: BacktestRequest, user: str) -> dict:
             pairs=pairs,
             timerange=timerange,
             stake=req.stake or req.margin_per_trade or settings.margin_per_trade,
-            wallet=settings.equity_usdt,
+            wallet=req.wallet or settings.equity_usdt,
             max_open=req.max_open or settings.max_open_trades,
         )
     except FileNotFoundError as exc:

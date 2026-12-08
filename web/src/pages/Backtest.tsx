@@ -10,6 +10,7 @@ export default function Backtest() {
   const [selected, setSelected] = useState<string[]>([])
   const [pair, setPair] = useState('BTC/USDT:USDT')
   const [stake, setStake] = useState(150)
+  const [wallet, setWallet] = useState(1000)
   const [start, setStart] = useState('2025-01-01')
   const [end, setEnd] = useState('2026-12-06')
   const [margin, setMargin] = useState(150)
@@ -62,7 +63,7 @@ export default function Backtest() {
     setError(null)
     try {
       const body = engine === 'freqtrade'
-        ? { engine, strategy, scope: 'private', pairs: selected, start, end, stake }
+        ? { engine, strategy, scope: 'private', pairs: selected, start, end, stake, wallet }
         : { engine, pair, start, end, margin_per_trade: margin, leverage }
       const job = await api.createBacktestJob(body)
       setStatus('queued')
@@ -93,6 +94,7 @@ export default function Backtest() {
               </select>
             ) : null}
             {engine === 'freqtrade' ? (
+              <input className="num" type="number" value={wallet} onChange={(e) => setWallet(Number(e.target.value))} title="回测本金" />
               <input className="num" type="number" value={stake} onChange={(e) => setStake(Number(e.target.value))} title="每笔保证金" />
             ) : (
               <>
