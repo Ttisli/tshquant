@@ -416,7 +416,16 @@ export default function Workbench() {
           )}
 
           {tab === 'detail' && section === 'log' && (
-            <pre className="jq-log">{r?.log ?? '回测跑完后这里显示 freqtrade 输出'}</pre>
+            <>
+              <div className="jq-chartbar">
+                <span className="jq-hint">
+                  日志长度 {(r?.log ?? '').length.toLocaleString()} 字符
+                  {(r?.summary as any)?.batches ? ` · ${(r.summary as any).batches} 批合并` : ''}
+                </span>
+              </div>
+              <pre className="jq-log">{(r?.log as string)?.trim()
+                || '这次回测没有日志输出（历史任务可能没存日志，重跑一次就有了）'}</pre>
+            </>
           )}
 
           {tab === 'detail' && section === 'code' && (

@@ -236,7 +236,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 for t in trades
             ],
             "by_pair": _by_pair(trades),
-            "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-2000:],
+            "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-20000:],
         }
 
 
@@ -291,6 +291,10 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
         "pairs_tested": len(pairs),
         "pairs_traded": len(by_pair),
         "batch_summaries": [r["summary"] for r in results],
+        "log": "\n\n".join(
+            f"===== 第 {i} 批（{len(b)} 个币）=====\n{(r.get('log') or '').strip()}"
+            for i, (b, r) in enumerate(zip(batches, results), 1)
+        )[-60000:],
     }
 
 
