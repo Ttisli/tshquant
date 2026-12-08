@@ -5,14 +5,24 @@ cd /root/quant/qlab/backend
 export QLAB_DATA_DIR=/root/quant/freqtrade/user_data/data/okx
 export QLAB_OKX_PROXY=http://127.0.0.1:10808
 
-# 1) 本地网关
-if ! curl -s -m 2 http://127.0.0.1:8123/healthz > /dev/null 2>&1; then
-  setsid nohup /usr/bin/python3 -m qlab.okx_gateway >> /root/quant/qlab_gateway.log 2>&1 &
+# 0) 代理：xray 被停掉的话机器人就拉不到行情，顺手拉起来
+if command -v systemctl > /dev/null 2>&1; then
+  if ! systemctl is-active --quiet xray-proxy 2>/dev/null; then
+    systemctl start xray-proxy 2>/dev/null
+  fi
 fi
 
-# 2) 网页服务
-if ! curl -s -m 3 -o /dev/null http://127.0.0.1:8000/api/health; then
-  setsid nohup /root/quant/qlab/run.sh >> /root/quant/qlab_server.log 2>&1 &
+# 1) 网关和网页交给 systemd 托管，这里只做兜底（systemd 不可用时才手动起）
+if command -v systemctl > /dev/null 2>&1 && systemctl list-unit-files | grep -q qlab-web.service; then
+  systemctl is-active --quiet qlab-gateway || systemctl start qlab-gateway 2>/dev/null
+  systemctl is-active --quiet qlab-web     || systemctl start qlab-web 2>/dev/null
+else
+  if ! curl -s -m 2 http://127.0.0.1:8123/healthz > /dev/null 2>&1; then
+    setsid nohup /usr/bin/python3 -m qlab.okx_gateway >> /root/quant/qlab_gateway.log 2>&1 &
+  fi
+  if ! curl -s -m 3 -o /dev/null http://127.0.0.1:8000/api/health; then
+    setsid nohup /root/quant/qlab/run.sh >> /root/quant/qlab_server.log 2>&1 &
+  fi
 fi
 
 # 3) 机器人：只有期望状态是 running 且进程不存在时才拉起
