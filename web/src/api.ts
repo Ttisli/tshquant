@@ -217,6 +217,8 @@ export type BotEvent = {
 export type BotStrategy = { class: string; file: string; timeframe: string; bytes: number; scope: string }
 
 export const botApi = {
+  screenPairs: (body: Record<string, unknown>) =>
+    request<ScreenResult>('/api/pairs/screen', { method: 'POST', body: JSON.stringify(body) }),
   status: () => request<BotSnapshot>('/api/bot'),
   strategies: () =>
     request<{ items: BotStrategy[]; current: string | null; running: boolean }>('/api/bot/strategies'),
@@ -299,6 +301,23 @@ export type HistoryItem = {
   finished: number
   summary?: { trades: number; net_pct: number; max_drawdown_pct: number; win_rate: number; profit_factor: number }
   error?: string
+}
+
+export type ScreenItem = {
+  pair: string
+  turnover_usd: number
+  spread_bps: number
+  depth_usd: number
+  local_days: number | null
+  ok: boolean
+  reasons: string[]
+}
+
+export type ScreenResult = {
+  pairs: string[]
+  items: ScreenItem[]
+  rejected: ScreenItem[]
+  total_candidates: number
 }
 
 export type Bar = { t: string; o: number; h: number; l: number; c: number; v: number }

@@ -14,6 +14,7 @@ export default function Bot() {
   const [dryRun, setDryRun] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [screening, setScreening] = useState(false)
   const [evPageData, setEvPageData] = useState<{ items: import('../api').BotEvent[]; total: number; page: number; pages: number } | null>(null)
   const [evPageNo, setEvPageNo] = useState(0)
   const timer = useRef<number | null>(null)
@@ -147,6 +148,23 @@ export default function Bot() {
             只本地试跑（不向 OKX 下单）
           </label>
           <button className="jqbtn" onClick={() => setPicked(pairs)} disabled={running}>全选币种</button>
+          <button className="jqbtn" disabled={running || screening}
+            onClick={async () => {
+              setScreening(true); setMsg('正在按成交额和盘口筛池，约 1 分钟…')
+              try {
+                const r = await botApi.screenPairs({
+                  limit: 20, demo: !dryRun, min_turnover_usd: 8_000_000,
+                  max_spread_bps: 8, min_depth_usd: 8_000, min_local_days: 60, require_local: true,
+                })
+                setPicked(r.pairs)
+                const top = r.items.slice(0, 5).map((x) => `${x.pair.replace('/USDT:USDT', '')}`).join('、')
+                setMsg(`筛出 ${r.pairs.length} 个：${top} 等。已自动勾选，点启动即生效`)
+              } catch (e) {
+                setMsg(String(e instanceof Error ? e.message : e))
+              } finally { setScreening(false) }
+            }}>
+            {screening ? '筛池中…' : '按流动性选池'}
+          </button>
           <button className="jqbtn" onClick={() => setPicked([])} disabled={running}>全不选</button>
         </div>
 

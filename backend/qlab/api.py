@@ -354,6 +354,130 @@ def pairs_list(user: str = Depends(current_user)) -> dict:
     return {"items": items, "count": len(items), "swap": swaps, "default": swaps or [i["pair"] for i in items]}
 
 
+# ---------- 币池筛选（按流动性/盘口/可用性） ----------
+class ScreenRequest(BaseModel):
+    limit: int = 20
+    min_turnover_usd: float = 10_000_000
+    max_spread_bps: float = 5.0
+    min_depth_usd: float = 20_000
+    demo: bool = True
+    require_local: bool = True
+    min_local_days: int = 30
+
+
+def _okx_get(path: str, params: dict | None, demo: bool) -> list[dict]:
+    import httpx
+
+    headers = {"x-simulated-trading": "1"} if demo else {}
+    proxy = settings.okx_proxy or None
+    for verify in (True, False):
+        for _ in range(3):
+            try:
+                with httpx.Client(timeout=25, proxy=proxy, verify=verify, trust_env=False) as c:
+                    d = c.get(settings.okx_base_url.rstrip("/") + path, params=params,
+                              headers=headers).json()
+                if d.get("code") == "0":
+                    return d.get("data") or []
+            except Exception:
+                time.sleep(0.4)
+    return []
+
+
+@app.post("/api/pairs/screen")
+def screen_pairs(req: ScreenRequest, user: str = Depends(current_user)) -> dict:
+    """按 24h 成交额、价差、盘口深度、交易所可用性、本地数据覆盖筛一版币池。
+
+    行情指标一律取实盘公共接口——模拟盘的盘口是仿真数据，深度价格都失真，
+    但「能不能交易」要看模拟盘有没有这个合约，所以可用性用模拟盘合约表判断。
+    """
+    import concurrent.futures
+    import pandas as pd
+
+    limit = max(1, min(req.limit, 60))
+    tickers = _okx_get("/api/v5/market/tickers", {"instType": "SWAP"}, False)
+    live_inst = {i["instId"]: i for i in _okx_get("/api/v5/public/instruments", {"instType": "SWAP"}, False)}
+    demo_inst = {i["instId"] for i in _okx_get("/api/v5/public/instruments", {"instType": "SWAP"}, True)} \
+        if req.demo else set(live_inst)
+    if not tickers:
+        raise HTTPException(status_code=502, detail="拉不到 OKX 行情，检查代理")
+
+    cands = []
+    for t in tickers:
+        inst = t.get("instId", "")
+        if not inst.endswith("-USDT-SWAP"):
+            continue
+        base = inst.split("-")[0]
+        try:
+            last = float(t.get("last") or 0)
+            turnover = float(t.get("volCcy24h") or 0) * last
+        except Exception:
+            continue
+        cands.append({"pair": f"{base}/USDT:USDT", "inst": inst,
+                      "turnover": turnover, "last": last})
+    cands.sort(key=lambda x: -x["turnover"])
+    cands = cands[:max(limit * 4, 80)]
+
+    def probe(c: dict) -> dict | None:
+        inst = c["inst"]
+        meta = live_inst.get(inst) or {}
+        ct_val = float(meta.get("ctVal") or 1)
+        books = _okx_get("/api/v5/market/books", {"instId": inst, "sz": 5}, False)
+        if not books:
+            return None
+        b = books[0]
+        try:
+            bid = float(b["bids"][0][0]); ask = float(b["asks"][0][0])
+            mid = (bid + ask) / 2
+            spread = (ask - bid) / mid * 1e4
+            depth = sum(float(x[0]) * float(x[1]) * ct_val for x in b["bids"][:5]) + \
+                    sum(float(x[0]) * float(x[1]) * ct_val for x in b["asks"][:5])
+        except Exception:
+            return None
+
+        local_days = None
+        if req.require_local:
+            path = settings.data_dir / "futures" / (c["pair"].replace("/", "_").replace(":", "_")
+                                                    + "-5m-futures.feather")
+            if not path.exists():
+                local_days = 0
+            else:
+                try:
+                    df = pd.read_feather(path, columns=["date"])
+                    local_days = int((pd.to_datetime(df["date"].iloc[-1], utc=True)
+                                      - pd.to_datetime(df["date"].iloc[0], utc=True)).days)
+                except Exception:
+                    local_days = 0
+
+        reasons = []
+        if c["turnover"] < req.min_turnover_usd:
+            reasons.append("成交额不足")
+        if spread > req.max_spread_bps:
+            reasons.append("价差过宽")
+        if depth < req.min_depth_usd:
+            reasons.append("深度不足")
+        if req.require_local and (local_days or 0) < req.min_local_days:
+            reasons.append("本地数据不足")
+        if c["inst"] not in demo_inst:
+            reasons.append("模拟盘没有该合约")
+
+        return {"pair": c["pair"], "turnover_usd": round(c["turnover"], 0),
+                "spread_bps": round(spread, 2), "depth_usd": round(depth, 0),
+                "local_days": local_days, "ok": not reasons, "reasons": reasons}
+
+    screen = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for item in pool.map(probe, cands):
+            if item:
+                screen.append(item)
+
+    passed = [x for x in screen if x["ok"]][:limit]
+    rejected = [x for x in screen if not x["ok"]]
+    log.info("币池筛选：候选 %s 通过 %s（limit=%s demo=%s）", len(screen), len(passed), limit, req.demo)
+    return {"pairs": [x["pair"] for x in passed], "items": passed,
+            "rejected": rejected[:40], "total_candidates": len(screen),
+            "params": req.model_dump()}
+
+
 # ---------- 行情 ----------
 @app.get("/api/candles")
 def candles(pair: str = "BTC/USDT:USDT", limit: int = 300, source: str = "live",
