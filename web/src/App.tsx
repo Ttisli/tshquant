@@ -1,22 +1,22 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Auth from './Auth'
+import Dashboard from './pages/Dashboard'
 import Data from './pages/Data'
+import Logs from './pages/Logs'
 import Market from './pages/Market'
 import Settings from './pages/Settings'
-import Workbench from './pages/Workbench'
-import Dashboard from './pages/Dashboard'
-import Logs from './pages/Logs'
 import Strategies from './pages/Strategies'
+import Workbench from './pages/Workbench'
 import { LogLine, Status, Trade, api, auth, wsUrl } from './api'
 
-type Tab = 'workbench' | 'dashboard' | 'strategies' | 'market' | 'data' | 'logs' | 'settings'
+type Tab = 'workbench' | 'dashboard' | 'market' | 'data' | 'strategies' | 'logs' | 'settings'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'workbench', label: '回测工作台' },
-  { id: 'dashboard', label: '总览' },
-  { id: 'strategies', label: '策略' },
+  { id: 'dashboard', label: '实盘总览' },
   { id: 'market', label: '行情' },
   { id: 'data', label: '数据' },
+  { id: 'strategies', label: '策略管理' },
   { id: 'logs', label: '日志' },
   { id: 'settings', label: '设置' },
 ]
@@ -48,23 +48,16 @@ export default function App() {
     }
     load()
     const id = setInterval(load, 6000)
-
     let ws: WebSocket | null = null
     try {
       ws = new WebSocket(wsUrl())
       ws.onmessage = (ev) => {
         const data = JSON.parse(ev.data)
-        if (data.type === 'tick') {
-          setStatus(data.status)
-          setLive(data.logs ?? [])
-        }
+        if (data.type === 'tick') { setStatus(data.status); setLive(data.logs ?? []) }
       }
-    } catch { /* ws 不可用时退回轮询 */ }
-
+    } catch { /* 轮询兜底 */ }
     return () => { stop = true; clearInterval(id); ws?.close() }
   }, [authed])
-
-  const title = useMemo(() => TABS.find((t) => t.id === tab)?.label ?? '', [tab])
 
   if (!authed) return <Auth onDone={() => setAuthed(true)} />
 
@@ -72,49 +65,47 @@ export default function App() {
     try {
       await (status?.running ? api.stop() : api.start())
       setStatus(await api.status())
-    } catch (e) {
-      setError(String(e instanceof Error ? e.message : e))
-    }
+    } catch (e) { setError(String(e instanceof Error ? e.message : e)) }
   }
 
   return (
-    <div className="shell">
-      <aside className="sidebar">
+    <div>
+      <header className="topbar">
         <div className="brand">QuantLab</div>
-        <nav>
-          {TABS.map((t) => (
-            <button key={t.id} className={tab === t.id ? 'nav on' : 'nav'} onClick={() => setTab(t.id)}>
-              {t.label}
-            </button>
-          ))}
+        <nav className="topnav">
+          <span>量化研究平台</span><span>策略回测</span><span>实盘监控</span><span>数据字典</span>
         </nav>
-        <div className="side-foot">
-          <div className="muted small">{email}</div>
-          <button className="ghost small" onClick={() => setTab('settings')}>修改密码</button>
-          <button className="ghost small" onClick={() => { auth.clear(); setAuthed(false) }}>退出</button>
+        <div className="spacer" />
+        <span className={status?.running ? 'pill on' : 'pill'} style={{ background: '#22304a', color: '#c7d2e0', border: 0 }}>
+          {status?.running ? '引擎运行中' : '引擎已停止'}
+        </span>
+        <button className="jqbtn" onClick={toggleEngine} style={{ marginRight: 10 }}>
+          {status?.running ? '停止引擎' : '启动引擎'}
+        </button>
+        <span style={{ color: '#c7d2e0', fontSize: 12.5 }}>{email}</span>
+        <div className="avatar" onClick={() => { auth.clear(); setAuthed(false) }} title="退出登录">
+          {(email || 'A')[0].toUpperCase()}
         </div>
-      </aside>
+      </header>
 
-      <main className="main">
-        <header className="topbar">
-          <h1>{title}</h1>
-          <div className="pills">
-            <span className={status?.running ? 'pill on' : 'pill'}>{status?.running ? '引擎运行中' : '引擎已停止'}</span>
-            <span className="pill">{status?.mode ?? '-'}</span>
-            <span className="pill">权益 {status ? status.equity.toFixed(2) : '-'} U</span>
-          </div>
-          <button onClick={toggleEngine}>{status?.running ? '停止引擎' : '启动引擎'}</button>
-        </header>
+      <div className="tabs">
+        {TABS.map((t) => (
+          <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)}>{t.label}</button>
+        ))}
+      </div>
 
-        {error && <div className="error">{error}</div>}
-        {tab === 'dashboard' && <Dashboard status={status} trades={trades} />}
-        {tab === 'strategies' && <Strategies />}
-        {tab === 'logs' && <Logs live={live} />}
-        {tab === 'market' && <Market pairs={status?.pairs ?? ['BTC/USDT:USDT']} />}
-        {tab === 'data' && <Data />}
-        {tab === 'workbench' && <Workbench />}
-        {tab === 'settings' && <Settings />}
-      </main>
+      {error && <div className="error">{error}</div>}
+
+      {tab === 'workbench' ? <Workbench /> : (
+        <div className="page">
+          {tab === 'dashboard' && <Dashboard status={status} trades={trades} />}
+          {tab === 'market' && <Market pairs={status?.pairs ?? ['BTC/USDT:USDT']} />}
+          {tab === 'data' && <Data />}
+          {tab === 'strategies' && <Strategies />}
+          {tab === 'logs' && <Logs live={live} />}
+          {tab === 'settings' && <Settings />}
+        </div>
+      )}
     </div>
   )
 }
