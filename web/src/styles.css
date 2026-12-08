@@ -69,3 +69,8 @@ td { padding: 8px 6px; border-bottom: 1px solid #0f172a; font-variant-numeric: t
 .upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 
 .code { width: 100%; min-height: 520px; background: #01030a; color: #cbd5e1; border: 1px solid #1e293b; border-radius: 10px; padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.55; resize: vertical; tab-size: 4; }
+
+.pairbox { border: 1px solid #1e293b; border-radius: 10px; padding: 12px; margin-bottom: 12px; background: #01030a; }
+.pairgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px 10px; max-height: 190px; overflow: auto; }
+.pairitem { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #94a3b8; }
+.pairitem input { accent-color: #2563eb; }

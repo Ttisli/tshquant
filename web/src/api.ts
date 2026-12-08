@@ -87,7 +87,10 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 
 export type FtStrategy = { file: string; class: string; timeframe: string; bytes: number }
 
+export type PairInfo = { pair: string; file: string; market: string; size_mb: number }
+
 export const api = {
+  pairs: () => request<{ items: PairInfo[]; swap: string[]; default: string[] }>('/api/pairs'),
   register: (account: string, password: string) =>
     request<{ token: string; user: { email: string } }>('/api/auth/register', {
       method: 'POST',

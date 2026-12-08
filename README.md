@@ -96,7 +96,8 @@ docker compose up --build     # http://127.0.0.1:8000 同时提供 API 和前端
 | GET/PUT | `/api/strategies/{scope}/{name}/source` | 在线读写策略源码（保存前做语法编译检查） |
 | GET | `/api/logs` | 最近日志（配合 WS 实时流） |
 | GET/PUT | `/api/config` | 读取 / 修改运行与桥接配置（密钥打码） |
-| GET | `/api/candles?source=live|local` | K 线数据，live 直连 OKX（默认），local 读本地 |
+| GET | `/api/candles?source=live\|local` | K 线数据，live 直连 OKX（默认），local 读本地 |
+| GET | `/api/pairs` | 本地可回测的币种（区分永续/现货） |
 | GET | `/api/datasets` | 本地数据集清单（根数、起止、大小） |
 | POST | `/api/datasets/download` | 从 OKX 拉取历史 K 线并落盘 |
 | GET | `/api/health` | 存活探针（无需登录） |

@@ -296,6 +296,32 @@ def write_config(body: dict, user: str = Depends(current_user)) -> dict:
     return app.state.runtime.snapshot()
 
 
+# ---------- 可用币种 ----------
+@app.get("/api/pairs")
+def pairs_list(user: str = Depends(current_user)) -> dict:
+    """列出本地有 5m 数据的永续合约，供回测多选。"""
+    roots = [(settings.data_dir / "futures", "swap"), (settings.data_dir, "spot"),
+             (ft_backend.DATA_ROOT / "futures", "swap"), (ft_backend.DATA_ROOT, "spot")]
+    found: dict[str, dict] = {}
+    for root, market in roots:
+        if not root.exists():
+            continue
+        for path in root.glob("*-5m*.feather"):
+            stem = path.name.split("-5m")[0]
+            parts = stem.split("_")
+            if len(parts) >= 3:                      # BTC_USDT_USDT
+                pair = f"{parts[0]}/{parts[1]}:{parts[2]}"
+            elif len(parts) == 2:                     # BTC_USDT
+                pair = f"{parts[0]}/{parts[1]}"
+            else:
+                continue
+            found.setdefault(pair, {"pair": pair, "file": path.name, "market": market,
+                                    "size_mb": round(path.stat().st_size / 1024 / 1024, 2)})
+    items = sorted(found.values(), key=lambda x: (x["market"], x["pair"]))
+    swaps = [i["pair"] for i in items if i["market"] == "swap"]
+    return {"items": items, "count": len(items), "swap": swaps, "default": swaps or [i["pair"] for i in items]}
+
+
 # ---------- 行情 ----------
 @app.get("/api/candles")
 def candles(pair: str = "BTC/USDT:USDT", limit: int = 300, source: str = "live",

@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { BacktestResp, FtStrategy, api } from '../api'
 
-const PAIRS = ['BTC/USDT:USDT', 'ETH/USDT:USDT', 'SOL/USDT:USDT']
-
 export default function Backtest() {
   const [engine, setEngine] = useState<'freqtrade' | 'qlab'>('freqtrade')
   const [strategies, setStrategies] = useState<FtStrategy[]>([])
   const [strategy, setStrategy] = useState('')
-  const [pair, setPair] = useState(PAIRS[0])
+  const [allPairs, setAllPairs] = useState<string[]>([])
+  const [selected, setSelected] = useState<string[]>([])
+  const [pair, setPair] = useState('BTC/USDT:USDT')
   const [stake, setStake] = useState(150)
   const [margin, setMargin] = useState(150)
   const [leverage, setLeverage] = useState(5)
@@ -19,6 +19,11 @@ export default function Backtest() {
   const [jobId, setJobId] = useState<string>(() => localStorage.getItem('qlab_bt_job') || '')
 
   useEffect(() => {
+    api.pairs().then((r) => {
+      setAllPairs(r.swap.length ? r.swap : r.default)
+      setSelected(r.default)
+      if (r.default.length) setPair(r.default[0])
+    }).catch(() => undefined)
     api.strategies().then((r) => {
       const list = [...r.freqtrade.private, ...r.freqtrade.mine]
       setStrategies(list)
@@ -55,7 +60,7 @@ export default function Backtest() {
     setError(null)
     try {
       const body = engine === 'freqtrade'
-        ? { engine, strategy, scope: 'private', pairs: [pair], start: '2025-01-01', end: '2026-12-06', stake }
+        ? { engine, strategy, scope: 'private', pairs: selected, start: '2025-01-01', end: '2026-12-06', stake }
         : { engine, pair, start: '2025-01-01', end: '2026-12-06', margin_per_trade: margin, leverage }
       const job = await api.createBacktestJob(body)
       setStatus('queued')
@@ -80,9 +85,11 @@ export default function Backtest() {
                 {strategies.map((s) => <option key={s.class} value={s.class}>{s.class}</option>)}
               </select>
             ) : null}
-            <select value={pair} onChange={(e) => setPair(e.target.value)}>
-              {PAIRS.map((p) => <option key={p} value={p}>{p}</option>)}
-            </select>
+            {engine === 'qlab' ? (
+              <select value={pair} onChange={(e) => setPair(e.target.value)}>
+                {allPairs.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            ) : null}
             {engine === 'freqtrade' ? (
               <input className="num" type="number" value={stake} onChange={(e) => setStake(Number(e.target.value))} title="每笔保证金" />
             ) : (
@@ -91,11 +98,34 @@ export default function Backtest() {
                 <input className="num" type="number" value={leverage} onChange={(e) => setLeverage(Number(e.target.value))} title="杠杆" />
               </>
             )}
-            <button onClick={run} disabled={busy || status === 'running' || status === 'queued'}>
+            <button onClick={run} disabled={busy || !selected.length || status === 'running' || status === 'queued'}>
               {status === 'running' || status === 'queued' ? '后台回测中…' : '开始回测'}
             </button>
           </div>
         </div>
+        {engine === 'freqtrade' && (
+          <div className="pairbox">
+            <div className="row" style={{ marginBottom: 8 }}>
+              <span className="muted">回测币种（已选 {selected.length}/{allPairs.length}）</span>
+              <button className="ghost small" onClick={() => setSelected(allPairs)}>全选</button>
+              <button className="ghost small" onClick={() => setSelected([])}>清空</button>
+            </div>
+            <div className="pairgrid">
+              {allPairs.map((p) => (
+                <label key={p} className="pairitem">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(p)}
+                    onChange={(e) =>
+                      setSelected(e.target.checked ? [...selected, p] : selected.filter((x) => x !== p))
+                    }
+                  />
+                  {p.replace(':USDT', '')}
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
         {error && <div className="error">{error}</div>}
         {(status === 'queued' || status === 'running') && (
           <div className="toast">回测在服务器后台跑，可以切到别的板块甚至刷新页面，回来看结果还在。</div>
