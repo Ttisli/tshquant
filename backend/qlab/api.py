@@ -377,9 +377,13 @@ import threading
 import uuid
 
 JOBS: dict[str, dict] = {}
+JOB_LOCK = threading.Lock()
 
 
 def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
+    if not JOB_LOCK.acquire(blocking=False):
+        JOBS[job_id].update({"status": "error", "error": "已有回测在跑，请等它结束"})
+        return
     JOBS[job_id]["status"] = "running"
     try:
         if req.engine == "freqtrade":
@@ -406,6 +410,8 @@ def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
     except Exception as exc:  # noqa: BLE001
         JOBS[job_id].update({"status": "error", "error": str(exc)[:300], "finished": time.time()})
         log.exception("回测任务 %s 失败", job_id)
+    finally:
+        JOB_LOCK.release()
 
 
 @app.post("/api/backtest/jobs")
@@ -442,7 +448,7 @@ def _freqtrade_backtest(req: BacktestRequest, user: str) -> dict:
     timerange = f"{start.replace('-', '')}-{end.replace('-', '')}"
     log.info("freqtrade 回测 %s %s %s~%s（操作人 %s）", req.strategy, len(pairs), start, end, user)
     try:
-        return ft_backend.run_backtest(
+        return ft_backend.run_backtest_batched(
             strategy=req.strategy,
             strategy_dir=strategy_dir,
             pairs=pairs,

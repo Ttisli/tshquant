@@ -151,6 +151,52 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         }
 
 
+def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
+                         stake: float, wallet: float, max_open: int, batch_size: int = 6,
+                         timeout: int = 900) -> dict:
+    """分批跑同一策略，再把结果合并，避免一次性加载全部币导致内存打爆。"""
+    if len(pairs) <= batch_size:
+        return run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=pairs,
+                            timerange=timerange, stake=stake, wallet=wallet,
+                            max_open=max_open, timeout=timeout)
+
+    batches = [pairs[i:i + batch_size] for i in range(0, len(pairs), batch_size)]
+    log = logging.getLogger("qlab.ft")
+    results = []
+    for idx, batch in enumerate(batches, 1):
+        log.info("分批回测 %s/%s：%s 个币", idx, len(batches), len(batch))
+        results.append(run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=batch,
+                                    timerange=timerange, stake=stake, wallet=wallet,
+                                    max_open=max_open, timeout=timeout))
+    trades = [t for r in results for t in r["trades"]]
+    pnl = sum(t["pnl"] for t in trades)
+    wins = [t for t in trades if t["pnl"] > 0]
+    losses = [-t["pnl"] for t in trades if t["pnl"] <= 0]
+    dd = max((r["summary"]["max_drawdown_pct"] for r in results), default=0.0)
+    pf = (sum(t["pnl"] for t in wins) / sum(losses)) if losses else 0.0
+    return {
+        "engine": "freqtrade",
+        "strategy": strat_name(results),
+        "summary": {
+            "trades": len(trades),
+            "final_equity": round(wallet + pnl, 2),
+            "net_pct": round(pnl / wallet * 100, 2),
+            "max_drawdown_pct": dd,
+            "win_rate": round(len(wins) / len(trades) * 100, 2) if trades else 0.0,
+            "profit_factor": round(pf, 3),
+            "batches": len(batches),
+            "note": "分批执行后合并；回撤取各批最大值，属保守估计",
+        },
+        "equity": [],
+        "trades": trades[-200:],
+        "batch_summaries": [r["summary"] for r in results],
+    }
+
+
+def strat_name(results: list[dict]) -> str:
+    return results[0].get("strategy", "") if results else ""
+
+
 def list_strategies(directory: Path) -> list[dict]:
     directory = Path(directory)
     out = []
