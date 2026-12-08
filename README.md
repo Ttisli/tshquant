@@ -1,0 +1,138 @@
+# QuantLab
+
+轻量、可自托管的量化研究 / 回测 / 实盘框架。后端 FastAPI + 向量化回测，前端 React + Vite，
+数据用 Parquet/Feather，成交落 SQLite，一条 `docker compose up` 就能跑起来。
+
+> 默认只做**模拟盘 (paper)**，切换到 OKX 模拟盘或实盘需要自己填 API Key 并显式修改 `.env`。
+
+---
+
+## 特性
+
+- **策略即代码**：指标、形态、信号、风控都是纯函数，可直接单测，不依赖 GUI 或框架黑盒
+- **同一套逻辑回测与实盘**：`Strategy -> Signal -> Broker`，回测与实盘走同一条信号通道
+- **向量化回测**：固定保证金 + 杠杆 + 止损 + 移动止盈 + 双边手续费，逐 bar 撮合
+- **Web 终端**：实时状态、权益曲线、成交列表、一键回测
+- **可观测**：结构化日志、SQLite 账本、`/api/status` 心跳
+- **安全默认**：密钥只走环境变量；模拟盘/实盘用不同 Key；仓库不含任何凭证
+
+## 架构
+
+```
+         ┌────────────────────────── web (React + Vite) ─────────────────────────┐
+         │  Dashboard   Backtest   Trades   Settings                             │
+         └───────────────▲───────────────────────────▲───────────────────────────┘
+                         │ REST /api/*               │ WebSocket /ws（状态推送）
+         ┌───────────────┴───────────────────────────┴───────────────────────────┐
+         │                            FastAPI (qlab.api)                          │
+         │  /api/status  /api/engine/start|stop  /api/backtest  /api/trades        │
+         └───────────────┬───────────────────────────┬───────────────────────────┘
+                         │                           │
+        ┌────────────────▼─────────────┐   ┌─────────▼─────────────┐
+        │  Engine（异步轮询、信号调度） │   │  Backtester（离线）    │
+        │  qlab.engine                │   │  qlab.backtest        │
+        └──────┬───────────┬──────────┘   └─────────┬─────────────┘
+               │           │                        │
+      ┌────────▼──┐  ┌─────▼──────┐        ┌────────▼─────────┐
+      │ Strategy  │  │  Broker     │        │ Indicators/Data  │
+      │ 头肩底+   │  │ Paper / OKX │        │ EMA / 摆动 / FVG │
+      │ 颈线+EMA  │  │ REST v5     │        │ Feather/Parquet  │
+      └───────────┘  └────────────┘        └──────────────────┘
+               │
+      ┌────────▼─────────┐
+      │ Storage (SQLite) │  trades / signals / equity
+      └──────────────────┘
+```
+
+## 快速开始
+
+### 本地
+
+```bash
+cp .env.example .env          # 填 OKX 凭证（先留空跑 paper）
+make test                     # 3 个单测，秒级
+make api                      # http://127.0.0.1:8000  文档 /docs
+make web                      # http://127.0.0.1:5173  开发模式，代理到 8000
+```
+
+数据放到 `data/`，文件名形如 `BTC_USDT_USDT-5m.feather`（列：`date,open,high,low,close,volume`）。
+
+### Docker
+
+```bash
+docker compose up --build     # http://127.0.0.1:8000 同时提供 API 和前端
+```
+
+## 策略（参考实现）
+
+`qlab.strategy` 是一个可读、可测的头肩底突破策略，参数集中在 `Settings`：
+
+1. **形态**：1 小时周期识别头肩底——左肩、头、右肩三个低点，头最低、两肩近似等高
+2. **颈线**：两肩区间内最高点，形态确认后 `hold_bars` 根内有效
+3. **入场**：5 分钟收盘价上穿颈线下沿（仍在颈线上方）且收盘价高于 EMA200
+4. **出场**：上穿颈线上沿 / 触发止损 / 移动止盈回撤
+5. **风控**：每笔固定保证金 `margin_per_trade`，杠杆 `leverage`，最多 `max_open_trades` 仓，双边手续费 `fee_rate`
+
+> 这是**参考实现**，不是收益承诺。任何策略上线前请自己做样本外验证与资金曲线分析。
+
+## API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 存活探针 |
+| GET | `/api/status` | 运行状态、权益、持仓、最近错误 |
+| POST | `/api/engine/start` `/api/engine/stop` | 启停引擎 |
+| POST | `/api/backtest` | 跑回测，返回摘要 + 权益曲线 + 最近成交 |
+| GET | `/api/trades` `/api/signals` `/api/equity` | 账本查询 |
+| WS | `/ws` | 每 3 秒推送状态 |
+
+## 配置项
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `QLAB_MODE` | `paper` | `paper` / `okx_demo` / `okx_live` |
+| `QLAB_EQUITY_USDT` | 1000 | 初始权益 |
+| `QLAB_MARGIN_PER_TRADE` | 150 | 每笔保证金 |
+| `QLAB_LEVERAGE` | 5 | 杠杆 |
+| `QLAB_MAX_OPEN_TRADES` | 10 | 最大同时持仓 |
+| `QLAB_STOPLOSS` | 0.05 | 价格止损 |
+| `QLAB_TRAILING_START` / `GAP` | 0.04 / 0.03 | 移动止盈启动与回撤 |
+| `QLAB_OKX_DEMO` | true | 是否用 OKX 模拟盘（请求头 `x-simulated-trading`） |
+| `QLAB_OKX_PROXY` | 空 | 需要代理时填 `http://127.0.0.1:10808` |
+
+## 测试与质量
+
+```bash
+cd backend && python -m pytest -q     # 3 passed
+cd backend && ruff check .            # 静态检查
+cd web && npm run build               # 前端产物
+```
+
+CI 在 `.github/workflows/ci.yml`：后端跑 pytest + ruff，前端跑构建。
+
+## 目录
+
+```
+backend/qlab/     config / data / indicators / strategy / backtest / engine / exchange / storage / api
+backend/tests/    pytest
+web/              Vite + React + TypeScript + Recharts
+data/             行情文件（.gitignore 掉）
+runtime/          SQLite 账本（.gitignore 掉）
+```
+
+## 路线图
+
+- [ ] 多策略并行与策略组合权重
+- [ ] Walk-forward 与蒙特卡洛重采样内置化
+- [ ] WebSocket 行情（摆脱 REST 轮询延迟）
+- [ ] Postgres + Timescale 支持
+- [ ] 告警通道（Telegram / 企业微信 / Server酱）
+
+## 免责声明
+
+本项目仅用于研究与教学，不构成投资建议。合约交易有爆仓风险，历史回测不代表未来收益。
+作者不对任何交易损失负责。
+
+## License
+
+MIT

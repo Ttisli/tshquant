@@ -1,0 +1,32 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: ui-sans-serif, system-ui, 'PingFang SC', sans-serif; background: #05080f; color: #e5e7eb; }
+.app { max-width: 1100px; margin: 0 auto; padding: 28px 20px 60px; }
+header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+h1 { font-size: 22px; margin: 0; letter-spacing: .5px; }
+h2 { font-size: 15px; margin: 0 0 12px; color: #9ca3af; font-weight: 500; }
+.pills { display: flex; gap: 8px; }
+.pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #111827; color: #9ca3af; border: 1px solid #1f2937; }
+.pill.on { color: #4ade80; border-color: #14532d; background: #052e16; }
+.actions { margin-left: auto; display: flex; gap: 8px; }
+button { background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+button.ghost { background: #111827; border: 1px solid #1f2937; }
+button:disabled { opacity: .6; cursor: default; }
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
+.card { background: #0b1220; border: 1px solid #1f2937; border-radius: 12px; padding: 14px; }
+.card .label { font-size: 12px; color: #6b7280; }
+.card .value { font-size: 20px; margin-top: 6px; }
+.panel { background: #0b1220; border: 1px solid #1f2937; border-radius: 12px; padding: 18px; margin-bottom: 18px; }
+.panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; align-items: center; }
+select { background: #111827; color: #e5e7eb; border: 1px solid #1f2937; border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+.stats-row { display: flex; gap: 18px; font-size: 13px; color: #9ca3af; margin-bottom: 10px; flex-wrap: wrap; }
+.chart { height: 260px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; color: #6b7280; font-weight: 500; padding: 8px 6px; border-bottom: 1px solid #1f2937; }
+td { padding: 8px 6px; border-bottom: 1px solid #111827; }
+.up { color: #4ade80; }
+.down { color: #f87171; }
+.empty { text-align: center; color: #4b5563; padding: 18px; }
+.error { background: #450a0a; border: 1px solid #7f1d1d; color: #fca5a5; padding: 10px 14px; border-radius: 10px; margin-bottom: 16px; font-size: 13px; }
+@media (max-width: 720px) { .cards { grid-template-columns: repeat(2, 1fr); } }
