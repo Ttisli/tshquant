@@ -232,7 +232,43 @@ export default function Bot() {
       </section>
 
       <section className="panel">
-        <div className="panel-head"><h2>机器人日志</h2></div>
+        <div className="panel-head">
+          <h2>交易流水 · 开平仓永久保留</h2>
+          <span className="jq-hint">共 {(snap?.events ?? []).length} 条，不受日志轮询影响</span>
+        </div>
+        <table className="jq-table">
+          <thead>
+            <tr><th>时间</th><th>动作</th><th>币种</th><th>价格</th><th>数量</th><th>保证金</th><th>杠杆</th><th>盈亏</th><th>收益率</th><th>原因</th></tr>
+          </thead>
+          <tbody>
+            {(snap?.events ?? []).map((e, i) => (
+              <tr key={i}>
+                <td>{e.ts ?? ''}</td>
+                <td className={e.type === 'open' ? 'num-pos' : e.type === 'close' ? 'num-neg' : ''}>
+                  {e.type === 'open' ? '开仓买入' : e.type === 'close' ? '平仓卖出'
+                    : e.type === 'start' ? '启动' : '停止'}
+                </td>
+                <td>{e.pair ?? (e.type === 'start' ? `${e.strategy} · ${e.pairs} 币` : e.strategy ?? '-')}</td>
+                <td>{e.price ?? '-'}</td>
+                <td>{e.amount ?? '-'}</td>
+                <td>{e.stake ?? '-'}</td>
+                <td>{e.leverage ?? '-'}</td>
+                <td className={e.profit_abs ? pnlClass(e.profit_abs) : ''}>
+                  {e.profit_abs === null || e.profit_abs === undefined ? '-' : e.profit_abs.toFixed(2)}
+                </td>
+                <td className={e.profit_pct ? pnlClass(e.profit_pct) : ''}>
+                  {e.profit_pct === null || e.profit_pct === undefined ? '-' : `${e.profit_pct.toFixed(2)}%`}
+                </td>
+                <td>{e.reason ?? (e.mode ?? '')}</td>
+              </tr>
+            ))}
+            {!(snap?.events ?? []).length && <tr><td colSpan={10} className="empty">还没有交易流水</td></tr>}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head"><h2>机器人日志（最近 200 行）</h2></div>
         <pre className="jq-log">{(snap?.log ?? []).join('\n') || '（暂无日志）'}</pre>
       </section>
     </>

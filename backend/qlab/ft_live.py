@@ -27,6 +27,7 @@ RUNTIME = Path(__file__).resolve().parent.parent / "runtime"
 CONFIG_PATH = RUNTIME / "bot_config.json"
 DB_PATH = RUNTIME / "bot_trades.sqlite"
 LOG_PATH = RUNTIME / "bot.log"
+EVENTS_PATH = RUNTIME / "bot_events.jsonl"      # 开仓/平仓流水，永久追加，不会被日志轮询冲掉
 API_PORT = 8099
 API_USER = "qlab"
 API_PASSWORD = "qlab-bot-local"
@@ -129,7 +130,118 @@ class BotManager:
         self.lock = threading.Lock()
         self._token: str | None = None
         self._token_at: float = 0.0
+        self._known: dict[str, dict] = {}       # trade_id -> 已记录的状态
+        self._load_known()
+        self._backfill_from_db()
         self._adopt()
+
+    def _backfill_from_db(self) -> None:
+        """把库里已有的历史成交补进流水，第一次启用时也能看到过去开平仓。"""
+        if not DB_PATH.exists():
+            return
+        try:
+            con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+            rows = con.execute(
+                "select id, pair, is_open, open_date, close_date, open_rate, close_rate, amount, "
+                "stake_amount, leverage, close_profit_abs, close_profit, exit_reason, enter_tag "
+                "from trades order by id").fetchall()
+            con.close()
+        except Exception:
+            return
+        for r in rows:
+            tid = str(r[0])
+            if tid in self._known:
+                continue
+            if r[2]:
+                self._append_event({"ts": self._fmt_ts(r[3]), "type": "open", "state": "open",
+                                    "trade_id": tid, "pair": r[1], "price": r[5], "amount": r[7],
+                                    "stake": r[8], "leverage": r[9], "profit_abs": None,
+                                    "profit_pct": None, "reason": r[13], "backfilled": True})
+            else:
+                self._append_event({"ts": self._fmt_ts(r[4]), "type": "close", "state": "close",
+                                    "trade_id": tid, "pair": r[1], "price": r[6], "amount": r[7],
+                                    "stake": r[8], "leverage": r[9],
+                                    "profit_abs": round(float(r[10] or 0), 4),
+                                    "profit_pct": round(float(r[11] or 0) * 100, 2),
+                                    "reason": r[12], "backfilled": True})
+
+    # ---------- 交易流水（永久） ----------
+    def _load_known(self) -> None:
+        try:
+            for line in EVENTS_PATH.read_text(errors="replace").splitlines():
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                tid = ev.get("trade_id")
+                if tid is not None:
+                    self._known[str(tid)] = ev
+        except FileNotFoundError:
+            pass
+
+    def _append_event(self, ev: dict) -> None:
+        try:
+            RUNTIME.mkdir(parents=True, exist_ok=True)
+            with EVENTS_PATH.open("a") as fh:
+                fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+            if ev.get("trade_id") is not None:
+                self._known[str(ev["trade_id"])] = ev
+        except Exception:
+            pass
+
+    def _fmt_ts(self, value) -> str:
+        if not value:
+            return ""
+        return str(value)[:19].replace("T", " ")
+
+    def sync_events(self) -> None:
+        """从 freqtrade 拉成交，新开仓/新平仓各记一条，写进 jsonl 永久保存。"""
+        data = self._api("/api/v1/trades?limit=500")
+        if not data:
+            return
+        for t in data:
+            tid = str(t.get("trade_id"))
+            if not tid:
+                continue
+            opening = bool(t.get("is_open"))
+            state = "open" if opening else "close"
+            prev = self._known.get(tid)
+            if prev is not None and prev.get("state") == state:
+                continue
+            if prev is None and not opening:
+                # 机器人启动前就平掉的老单，只补一条平仓记录
+                pass
+            ev = {
+                "ts": self._fmt_ts(t.get("open_date")) if state == "open" else self._fmt_ts(t.get("close_date")),
+                "type": "open" if state == "open" else "close",
+                "state": state,
+                "trade_id": tid,
+                "pair": t.get("pair"),
+                "price": t.get("open_rate") if state == "open" else t.get("close_rate"),
+                "amount": t.get("amount"),
+                "stake": t.get("stake_amount"),
+                "leverage": t.get("leverage"),
+                "profit_abs": None if state == "open" else round(float(t.get("profit_abs") or 0), 4),
+                "profit_pct": None if state == "open" else round(float(t.get("profit_ratio") or 0) * 100, 2),
+                "reason": t.get("enter_tag") if state == "open" else t.get("exit_reason"),
+            }
+            self._append_event(ev)
+
+    def events(self, limit: int = 300) -> list[dict]:
+        if not EVENTS_PATH.exists():
+            return []
+        try:
+            lines = EVENTS_PATH.read_text(errors="replace").splitlines()
+        except Exception:
+            return []
+        out = []
+        for line in lines[-limit:]:
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+        out.reverse()
+        return out
 
     def _adopt(self) -> None:
         """网页服务重启后，把还在跑的 freqtrade 子进程接管回来。"""
@@ -158,6 +270,9 @@ class BotManager:
                 self.info = {"strategy": strat, "pairs": pairs, "stake": stake,
                              "max_open": max_open, "dry_run": dry, "adopted": True,
                              "mode": "dry_run" if dry else "okx_demo"}
+                self._append_event({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "type": "adopt",
+                                    "strategy": strat, "pairs": len(pairs) or None,
+                                    "mode": self.info["mode"]})
                 log.info("接管已在运行的机器人 pid=%s 策略=%s", self.pid, strat)
                 return
         except Exception:
@@ -195,6 +310,9 @@ class BotManager:
                          "pairs": pairs, "stake": stake, "max_open": max_open,
                          "dry_run": dry_run, "started": time.time(), "pid": self.proc.pid,
                          "config": str(cfg), "mode": "dry_run" if dry_run else "okx_demo"}
+            self._append_event({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "type": "start",
+                                "strategy": strategy, "pairs": len(pairs),
+                                "stake": stake, "mode": self.info["mode"]})
             log.info("机器人启动 %s（%s，%s 个币，每笔 %sU）pid=%s", strategy,
                      self.info["mode"], len(pairs), stake, self.proc.pid)
             return self.info
@@ -339,6 +457,11 @@ class BotManager:
 
     def snapshot(self) -> dict:
         alive = self.running()
+        if alive:
+            try:
+                self.sync_events()
+            except Exception:
+                pass
         snap = {
             "running": alive,
             "info": self.info,
@@ -348,7 +471,8 @@ class BotManager:
             "profit": self.profit() if alive else {},
             "balance": self.balance() if alive else {},
             "closed": self.closed_trades(),
-            "log": self.log_tail(),
+            "events": self.events(300),
+            "log": self.log_tail(200),
         }
         if not alive and self.info:
             snap["info"] = {**self.info, "stopped": True}

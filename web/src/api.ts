@@ -173,7 +173,24 @@ export type BotSnapshot = {
   profit: Record<string, any>
   balance: { balance?: number; available?: number; symbol?: string } | Record<string, never>
   closed: BotTrade[]
+  events: BotEvent[]
   log: string[]
+}
+
+export type BotEvent = {
+  ts?: string
+  type: 'open' | 'close' | 'start' | 'stop'
+  pair?: string
+  price?: number
+  amount?: number
+  stake?: number
+  leverage?: number | null
+  profit_abs?: number | null
+  profit_pct?: number | null
+  reason?: string | null
+  strategy?: string
+  pairs?: number
+  mode?: string
 }
 
 export type BotStrategy = { class: string; file: string; timeframe: string; bytes: number; scope: string }
