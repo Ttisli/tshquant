@@ -19,7 +19,7 @@ export type Trade = {
   exit_ts: number
 }
 
-export type LogLine = { ts: string; level: string; logger: string; message: string }
+export type LogLine = { seq: number; ts: string; level: string; logger: string; message: string }
 
 export type Param = {
   key: string

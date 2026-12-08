@@ -10,10 +10,13 @@ class RingBufferHandler(logging.Handler):
     def __init__(self, size: int = 800):
         super().__init__()
         self.buffer: deque[dict] = deque(maxlen=size)
+        self._seq = 0
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
+            self._seq += 1
             self.buffer.append({
+                "seq": self._seq,
                 "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                 "level": record.levelname,
                 "logger": record.name,
@@ -27,11 +30,14 @@ ring = RingBufferHandler()
 
 
 def setup_logging(level: int = logging.INFO) -> None:
+    """幂等：重复调用不会重复挂 handler（否则每条日志会被记录多次）。"""
     root = logging.getLogger()
     root.setLevel(level)
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
-    sh = logging.StreamHandler()
-    sh.setFormatter(fmt)
-    root.addHandler(sh)
-    ring.setFormatter(fmt)
-    root.addHandler(ring)
+    if not any(isinstance(h, RingBufferHandler) for h in root.handlers):
+        ring.setFormatter(fmt)
+        root.addHandler(ring)
+    if not any(type(h) is logging.StreamHandler for h in root.handlers):
+        sh = logging.StreamHandler()
+        sh.setFormatter(fmt)
+        root.addHandler(sh)

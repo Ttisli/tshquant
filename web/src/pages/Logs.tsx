@@ -7,13 +7,21 @@ export default function Logs({ live }: { live: LogLine[] }) {
   const boxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    api.logs().then(setLines).catch(() => undefined)
+    api.logs().then((rows) => {
+      const map = new Map<number, LogLine>()
+      rows.forEach((l) => map.set(l.seq, l))
+      setLines([...map.values()].sort((a, b) => a.seq - b.seq))
+    }).catch(() => undefined)
   }, [])
 
   useEffect(() => {
-    if (live.length) {
-      setLines((prev) => [...prev, ...live].slice(-500))
-    }
+    if (!live.length) return
+    setLines((prev) => {
+      const map = new Map<number, LogLine>()
+      prev.forEach((l) => map.set(l.seq, l))
+      live.forEach((l) => map.set(l.seq, l))      // 按 seq 去重，重复推送不会重复显示
+      return [...map.values()].sort((a, b) => a.seq - b.seq).slice(-500)
+    })
   }, [live])
 
   useEffect(() => {
