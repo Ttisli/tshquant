@@ -10,6 +10,8 @@ export default function Backtest() {
   const [selected, setSelected] = useState<string[]>([])
   const [pair, setPair] = useState('BTC/USDT:USDT')
   const [stake, setStake] = useState(150)
+  const [start, setStart] = useState('2025-01-01')
+  const [end, setEnd] = useState('2026-12-06')
   const [margin, setMargin] = useState(150)
   const [leverage, setLeverage] = useState(5)
   const [bt, setBt] = useState<BacktestResp | null>(null)
@@ -60,8 +62,8 @@ export default function Backtest() {
     setError(null)
     try {
       const body = engine === 'freqtrade'
-        ? { engine, strategy, scope: 'private', pairs: selected, start: '2025-01-01', end: '2026-12-06', stake }
-        : { engine, pair, start: '2025-01-01', end: '2026-12-06', margin_per_trade: margin, leverage }
+        ? { engine, strategy, scope: 'private', pairs: selected, start, end, stake }
+        : { engine, pair, start, end, margin_per_trade: margin, leverage }
       const job = await api.createBacktestJob(body)
       setStatus('queued')
       localStorage.setItem('qlab_bt_job', job.job_id)
@@ -98,10 +100,20 @@ export default function Backtest() {
                 <input className="num" type="number" value={leverage} onChange={(e) => setLeverage(Number(e.target.value))} title="杠杆" />
               </>
             )}
-            <button onClick={run} disabled={busy || !selected.length || status === 'running' || status === 'queued'}>
+            <button onClick={run} disabled={busy || !selected.length || start >= end || status === 'running' || status === 'queued'}>
               {status === 'running' || status === 'queued' ? '后台回测中…' : '开始回测'}
             </button>
           </div>
+        </div>
+        <div className="row" style={{ marginBottom: 10 }}>
+          <span className="muted">时间区间</span>
+          <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+          <span className="muted">→</span>
+          <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
+          <button className="ghost small" onClick={() => { setStart('2025-01-01'); setEnd('2025-12-31') }}>2025全年</button>
+          <button className="ghost small" onClick={() => { setStart('2026-01-01'); setEnd('2026-12-06') }}>2026全年</button>
+          <button className="ghost small" onClick={() => { setStart('2025-01-01'); setEnd('2026-12-06') }}>两年</button>
+          <button className="ghost small" onClick={() => { setStart('2025-10-01'); setEnd('2026-03-31') }}>近半年</button>
         </div>
         {engine === 'freqtrade' && (
           <div className="pairbox">
