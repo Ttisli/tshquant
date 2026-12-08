@@ -20,8 +20,11 @@ type Tab = 'edit' | 'detail'
 
 export default function Workbench() {
   const [strategies, setStrategies] = useState<FtStrategy[]>([])
-  const [current, setCurrent] = useState('')
+  const [privateList, setPrivateList] = useState<FtStrategy[]>([])
+  const [mineList, setMineList] = useState<FtStrategy[]>([])
+  const [current, setCurrent] = useState('')          // 策略类名（用于回测请求）
   const [scope, setScope] = useState<'private' | 'mine'>('private')
+  const [pick, setPick] = useState('')                // 唯一键 scope|文件名
   const [code, setCode] = useState('')
   const [dirty, setDirty] = useState(false)
   const [pairs, setPairs] = useState<string[]>([])
@@ -43,9 +46,21 @@ export default function Workbench() {
 
   useEffect(() => {
     api.strategies().then((r) => {
+      setPrivateList(r.freqtrade.private)
+      setMineList(r.freqtrade.mine)
       const list = [...r.freqtrade.private, ...r.freqtrade.mine]
       setStrategies(list)
-      if (list.length) setCurrent(list[0].class)
+      const remembered = localStorage.getItem('qlab_bt_strategy')
+      type Scoped = FtStrategy & { scope: 'private' | 'mine' }
+      const all: Scoped[] = [
+        ...r.freqtrade.private.map((x): Scoped => ({ ...x, scope: 'private' })),
+        ...r.freqtrade.mine.map((x): Scoped => ({ ...x, scope: 'mine' })),
+      ]
+      const found = all.find((x) => `${x.scope}|${x.file}` === remembered) ?? all[0] ?? null
+      if (found) {
+        setPick(`${found.scope}|${found.file}`)
+        setScope(found.scope); setCurrent(found.class)
+      } else if (list.length) setCurrent(list[0].class)
     }).catch(() => undefined)
     api.pairs().then((r) => { setPairs(r.swap); setSelected(r.swap) }).catch(() => undefined)
     const last = localStorage.getItem('qlab_last_job')
@@ -54,10 +69,17 @@ export default function Workbench() {
   }, [])
 
   useEffect(() => {
-    const meta = strategies.find((s) => s.class === current)
-    if (!meta) return
-    api.strategySource(scope, meta.file).then((r) => { setCode(r.content); setDirty(false) }).catch(() => undefined)
-  }, [current, strategies, scope])
+    if (!pick) return
+    const [pScope, pFile] = pick.split('|')
+    if (!pScope || !pFile) return
+    api.strategySource(pScope, pFile)
+      .then((r) => { setCode(r.content); setDirty(false) })
+      .catch((e) => { setCode(''); setMsg(String(e instanceof Error ? e.message : e)) })
+  }, [pick])
+
+  useEffect(() => {
+    if (pick) localStorage.setItem('qlab_bt_strategy', pick)
+  }, [pick])
 
   useEffect(() => {
     localStorage.setItem('qlab_bt_params', JSON.stringify({ start, end, wallet, stake, maxOpen, pairs: selected }))
@@ -105,12 +127,12 @@ export default function Workbench() {
   }, [trades, groupDay])
 
   async function saveCode() {
-    const meta = strategies.find((x) => x.class === current)
-    if (!meta) return
+    const [pScope, pFile] = pick.split('|')
+    if (!pScope || !pFile) return
     try {
-      const res = await api.saveStrategySource(scope, meta.file, code)
+      const res = await api.saveStrategySource(pScope, pFile, code)
       setDirty(false)
-      setMsg(`已保存 ${meta.file}（${res.bytes} 字节）`)
+      setMsg(`已保存 ${pFile}（${res.bytes} 字节）`)
     } catch (e) { setMsg(String(e instanceof Error ? e.message : e)) }
   }
 
@@ -163,7 +185,42 @@ export default function Workbench() {
   return (
     <div className="jq">
       <div className="jq-sub">
-        <div className="jq-title">{current || '未选择策略'} <span className="jq-pen">✎</span></div>
+        <div className="jq-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <select
+            value={pick}
+            onChange={(e) => {
+              const [nextScope, nextFile] = e.target.value.split('|')
+              const meta = (nextScope === 'private' ? privateList : mineList).find((x) => x.file === nextFile)
+              setPick(e.target.value)
+              setScope(nextScope as 'private' | 'mine')
+              if (meta) setCurrent(meta.class)
+              setMsg(null)
+            }}
+            style={{ fontSize: 14, fontWeight: 600, padding: '4px 8px', maxWidth: 320 }}
+            title="切换要回测的策略"
+          >
+            {privateList.length > 0 && (
+              <optgroup label="私有策略">
+                {privateList.map((x) => (
+                  <option key={`private|${x.file}`} value={`private|${x.file}`}>
+                    {x.class}（{x.timeframe}）
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {mineList.length > 0 && (
+              <optgroup label="我的策略">
+                {mineList.map((x) => (
+                  <option key={`mine|${x.file}`} value={`mine|${x.file}`}>
+                    {x.class}（{x.timeframe}）
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {!privateList.length && !mineList.length && <option value="">没有可用策略</option>}
+          </select>
+          <span className="jq-hint">{scope === 'private' ? '私有' : '我的'}</span>
+        </div>
         <div className="jq-tabs">
           <button className={tab === 'edit' ? 'jqt on' : 'jqt'} onClick={() => setTab('edit')}>编辑策略</button>
           <button className={tab === 'detail' ? 'jqt on' : 'jqt'} onClick={() => setTab('detail')}>回测详情</button>
