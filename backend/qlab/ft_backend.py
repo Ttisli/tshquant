@@ -147,11 +147,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         name = list(strat)[0]
         st = strat[name]
         trades = st.get("trades", [])
-        equity = st.get("equity_curve") or {}
-        curve = []
-        if isinstance(equity, dict) and equity:
-            for ts, row in list(equity.items())[:: max(1, len(equity) // 400)]:
-                curve.append({"date": ts, "equity": round(float(row[1] if isinstance(row, (list, tuple)) else row), 2)})
+        curve = _read_wallet_curve(results[-1])
         return {
             "engine": "freqtrade",
             "strategy": name,
@@ -171,8 +167,9 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                     "pnl": round(float(t.get("profit_abs") or 0), 2),
                     "reason": t.get("exit_reason"), "exit_ts": t.get("close_timestamp"),
                 }
-                for t in trades[-200:]
+                for t in trades
             ],
+            "by_pair": _by_pair(trades),
             "log": (proc.stdout or "")[-2000:],
         }
 
@@ -195,6 +192,13 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
                                     timerange=timerange, stake=stake, wallet=wallet,
                                     max_open=max_open, timeout=timeout))
     trades = [t for r in results for t in r["trades"]]
+    merged_curve = _merge_curves([r.get("equity") or [] for r in results], wallet)
+    by_pair: dict[str, dict] = {}
+    for r in results:
+        for pair, stat in (r.get("by_pair") or {}).items():
+            agg = by_pair.setdefault(pair, {"pair": pair, "trades": 0, "pnl": 0.0})
+            agg["trades"] += stat["trades"]
+            agg["pnl"] = round(agg["pnl"] + stat["pnl"], 2)
     pnl = sum(t["pnl"] for t in trades)
     wins = [t for t in trades if t["pnl"] > 0]
     losses = [-t["pnl"] for t in trades if t["pnl"] <= 0]
@@ -213,10 +217,63 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
             "batches": len(batches),
             "note": "分批执行后合并；回撤取各批最大值，属保守估计",
         },
-        "equity": [],
-        "trades": trades[-200:],
+        "equity": merged_curve,
+        "trades": trades,
+        "by_pair": dict(sorted(by_pair.items(), key=lambda kv: kv[1]["pnl"], reverse=True)),
+        "pairs_tested": len(pairs),
+        "pairs_traded": len(by_pair),
         "batch_summaries": [r["summary"] for r in results],
     }
+
+
+def _read_wallet_curve(zip_path: Path) -> list[dict]:
+    """freqtrade 把权益曲线存成 <name>_wallet.feather，从结果 zip 里读出来。"""
+    import io
+    import pandas as pd
+
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            names = [n for n in zf.namelist() if n.endswith("_wallet.feather")]
+            if not names:
+                return []
+            df = pd.read_feather(io.BytesIO(zf.read(names[0])))
+    except Exception:
+        return []
+    if df.empty or "date" not in df.columns:
+        return []
+    col = "total_quote" if "total_quote" in df.columns else ("balance" if "balance" in df.columns else None)
+    if col is None:
+        return []
+    step = max(1, len(df) // 400)
+    out = []
+    for row in df.iloc[::step].itertuples():
+        out.append({"date": str(getattr(row, "date"))[:19], "equity": round(float(getattr(row, col)), 2)})
+    return out
+
+
+def _by_pair(trades: list[dict]) -> dict:
+    out: dict[str, dict] = {}
+    for t in trades:
+        pair = t.get("pair") or "?"
+        agg = out.setdefault(pair, {"pair": pair, "trades": 0, "pnl": 0.0})
+        agg["trades"] += 1
+        agg["pnl"] = round(agg["pnl"] + float(t.get("pnl") or t.get("profit_abs") or 0), 2)
+    return out
+
+
+def _merge_curves(curves: list[list[dict]], wallet: float) -> list[dict]:
+    """把各批的权益曲线按时间合并：每批的增量相加，再加回本金。"""
+    series: dict[str, float] = {}
+    for curve in curves:
+        for point in curve:
+            date = point.get("date")
+            if date is None:
+                continue
+            series[date] = series.get(date, 0.0) + (float(point.get("equity", wallet)) - wallet)
+    if not series:
+        return []
+    keys = sorted(series.keys())
+    return [{"date": k, "equity": round(wallet + series[k], 2)} for k in keys]
 
 
 def strat_name(results: list[dict]) -> str:

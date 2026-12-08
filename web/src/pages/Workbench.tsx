@@ -178,6 +178,7 @@ export default function Workbench() {
               <div><span>胜率</span><b>{summary ? `${summary.win_rate}%` : '-'}</b></div>
               <div><span>盈亏比</span><b>{summary ? summary.profit_factor : '-'}</b></div>
               <div><span>交易笔数</span><b>{summary ? summary.trades : '-'}</b></div>
+              <div><span>参与币种</span><b>{job?.result?.pairs_traded ?? '-'} / {job?.result?.pairs_tested ?? '-'}</b></div>
             </div>
             <div className="chart">
               <ResponsiveContainer width="100%" height={240}>
@@ -200,6 +201,21 @@ export default function Workbench() {
         )}
 
         {tab === 'trades' && (
+          <>
+          {(job?.result?.by_pair && Object.keys(job.result.by_pair).length) ? (
+            <table style={{ marginBottom: 12 }}>
+              <thead><tr><th>币种</th><th>笔数</th><th>盈亏 U</th></tr></thead>
+              <tbody>
+                {Object.values(job.result.by_pair as Record<string, {pair: string; trades: number; pnl: number}>).map((v) => (
+                  <tr key={v.pair}>
+                    <td>{v.pair.replace(':USDT', '')}</td>
+                    <td>{v.trades}</td>
+                    <td className={v.pnl >= 0 ? 'up' : 'down'}>{v.pnl.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
           <table>
             <thead><tr><th>交易对</th><th>开仓</th><th>平仓</th><th>盈亏</th><th>原因</th></tr></thead>
             <tbody>
@@ -215,6 +231,7 @@ export default function Workbench() {
               {!trades.length && <tr><td colSpan={5} className="empty">暂无成交</td></tr>}
             </tbody>
           </table>
+          </>
         )}
 
         {tab === 'log' && (
