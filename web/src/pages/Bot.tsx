@@ -249,14 +249,13 @@ export default function Bot() {
             <tr><th>时间</th><th>动作</th><th>币种</th><th>价格</th><th>数量</th><th>保证金</th><th>杠杆</th><th>盈亏</th><th>收益率</th><th>原因</th></tr>
           </thead>
           <tbody>
-            {(evPageData?.items ?? snap?.events ?? []).map((e, i) => (
+            {(evPageData?.items ?? snap?.events ?? []).filter((e) => e.type === 'open' || e.type === 'close').map((e, i) => (
               <tr key={i}>
                 <td>{e.ts ?? ''}</td>
-                <td className={e.type === 'open' ? 'num-pos' : e.type === 'close' ? 'num-neg' : ''}>
-                  {e.type === 'open' ? '开仓买入' : e.type === 'close' ? '平仓卖出'
-                    : e.type === 'start' ? '启动' : '停止'}
+                <td className={e.type === 'open' ? 'num-pos' : 'num-neg'}>
+                  {e.type === 'open' ? '开仓买入' : '平仓卖出'}
                 </td>
-                <td>{e.pair ?? (e.type === 'start' ? `${e.strategy} · ${e.pairs} 币` : e.strategy ?? '-')}</td>
+                <td>{e.pair ?? '-'}</td>
                 <td>{e.price ?? '-'}</td>
                 <td>{e.amount ?? '-'}</td>
                 <td>{e.stake ?? '-'}</td>
@@ -267,7 +266,7 @@ export default function Bot() {
                 <td className={e.profit_pct ? pnlClass(e.profit_pct) : ''}>
                   {e.profit_pct === null || e.profit_pct === undefined ? '-' : `${e.profit_pct.toFixed(2)}%`}
                 </td>
-                <td>{e.reason ?? (e.mode ?? '')}</td>
+                <td>{e.reason ?? '-'}</td>
               </tr>
             ))}
             {!(evPageData?.items ?? snap?.events ?? []).length
@@ -280,7 +279,7 @@ export default function Bot() {
             disabled={(evPageData?.page ?? 0) === 0}>上一页</button>
           <button className="jqbtn" onClick={() => setEvPageNo((p) => Math.min((evPageData?.pages ?? 1) - 1, p + 1))}
             disabled={(evPageData?.page ?? 0) >= (evPageData?.pages ?? 1) - 1}>下一页</button>
-          <span className="jq-hint">第 {(evPageData?.page ?? 0) + 1} / {evPageData?.pages ?? 1} 页，每页 20 条</span>
+          <span className="jq-hint">第 {(evPageData?.page ?? 0) + 1} / {evPageData?.pages ?? 1} 页，每页 10 条</span>
         </div>
       </section>
 

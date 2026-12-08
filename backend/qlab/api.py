@@ -512,9 +512,9 @@ def bot_log(page: int = 0, size: int = 200, user: str = Depends(current_user)) -
 
 
 @app.get("/api/bot/events")
-def bot_events(page: int = 0, size: int = 20, user: str = Depends(current_user)) -> dict:
-    """交易流水分页，新的在前。"""
-    return app.state.bot.events_page(page=max(0, page), size=max(5, min(size, 200)))
+def bot_events(page: int = 0, size: int = 10, user: str = Depends(current_user)) -> dict:
+    """交易流水分页（只含开仓/平仓），默认每页 10 条。"""
+    return app.state.bot.events_page(page=max(0, page), size=max(5, min(size, 100)))
 
 
 @app.post("/api/bot/start")

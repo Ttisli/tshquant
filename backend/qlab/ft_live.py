@@ -28,6 +28,7 @@ CONFIG_PATH = RUNTIME / "bot_config.json"
 DB_PATH = RUNTIME / "bot_trades.sqlite"
 LOG_PATH = RUNTIME / "bot.log"
 EVENTS_PATH = RUNTIME / "bot_events.jsonl"      # 开仓/平仓流水，永久追加，不会被日志轮询冲掉
+STOP_FLAG = RUNTIME / "bot_stopped.flag"        # 用户手动停止过：网页重启不再自动接管
 API_PORT = 8099
 API_USER = "qlab"
 API_PASSWORD = "qlab-bot-local"
@@ -244,7 +245,13 @@ class BotManager:
         return out
 
     def _adopt(self) -> None:
-        """网页服务重启后，把还在跑的 freqtrade 子进程接管回来。"""
+        """网页服务重启后，把还在跑的 freqtrade 子进程接管回来。
+
+        用户点过停止（有 STOP_FLAG）就不接管，避免「点了停止又被拉起来」。
+        """
+        if STOP_FLAG.exists():
+            log.info("检测到手动停止标记，跳过接管")
+            return
         try:
             for entry in Path("/proc").iterdir():
                 if not entry.name.isdigit():
@@ -270,9 +277,6 @@ class BotManager:
                 self.info = {"strategy": strat, "pairs": pairs, "stake": stake,
                              "max_open": max_open, "dry_run": dry, "adopted": True,
                              "mode": "dry_run" if dry else "okx_demo"}
-                self._append_event({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "type": "adopt",
-                                    "strategy": strat, "pairs": len(pairs) or None,
-                                    "mode": self.info["mode"]})
                 log.info("接管已在运行的机器人 pid=%s 策略=%s", self.pid, strat)
                 return
         except Exception:
@@ -306,13 +310,12 @@ class BotManager:
                                          start_new_session=True)
             self.pid = self.proc.pid
             self._token = None
+            if STOP_FLAG.exists():        # 用户重新启动：撤销停止标记，允许后续接管
+                STOP_FLAG.unlink()
             self.info = {"strategy": strategy, "strategy_path": str(strategy_path),
                          "pairs": pairs, "stake": stake, "max_open": max_open,
                          "dry_run": dry_run, "started": time.time(), "pid": self.proc.pid,
                          "config": str(cfg), "mode": "dry_run" if dry_run else "okx_demo"}
-            self._append_event({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "type": "start",
-                                "strategy": strategy, "pairs": len(pairs),
-                                "stake": stake, "mode": self.info["mode"]})
             log.info("机器人启动 %s（%s，%s 个币，每笔 %sU）pid=%s", strategy,
                      self.info["mode"], len(pairs), stake, self.proc.pid)
             return self.info
@@ -322,6 +325,8 @@ class BotManager:
             if not self.running():
                 self.proc = None
                 self.pid = None
+                STOP_FLAG.parent.mkdir(parents=True, exist_ok=True)
+                STOP_FLAG.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
                 return {"stopped": False, "reason": "没在跑"}
             if self.proc is None:
                 import signal
@@ -332,9 +337,13 @@ class BotManager:
                         break
                     time.sleep(0.5)
                 self.pid = None
+                STOP_FLAG.parent.mkdir(parents=True, exist_ok=True)
+                STOP_FLAG.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
                 log.info("机器人已停止 pid=%s（接管进程）", pid)
                 return {"stopped": True, "pid": pid}
             pid = self.proc.pid
+            STOP_FLAG.parent.mkdir(parents=True, exist_ok=True)
+            STOP_FLAG.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=25)
@@ -459,7 +468,7 @@ class BotManager:
         return {"lines": [self._clean(l) for l in chunk], "total": total,
                 "page": page, "size": size, "pages": pages}
 
-    def events_page(self, page: int = 0, size: int = 20) -> dict:
+    def events_page(self, page: int = 0, size: int = 10) -> dict:
         rows = self.events(limit=10_000)          # 已按时间倒序
         total = len(rows)
         pages = max(1, (total + size - 1) // size)

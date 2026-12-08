@@ -211,7 +211,7 @@ export const botApi = {
   logPage: (page: number, size = 200) =>
     request<{ lines: string[]; total: number; page: number; size: number; pages: number }>(
       `/api/bot/log?page=${page}&size=${size}`),
-  eventsPage: (page: number, size = 20) =>
+  eventsPage: (page: number, size = 10) =>
     request<{ items: BotEvent[]; total: number; page: number; size: number; pages: number }>(
       `/api/bot/events?page=${page}&size=${size}`),
 }
