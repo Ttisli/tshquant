@@ -18,6 +18,15 @@ DATA_ROOT = Path(os.environ.get("QLAB_FT_DATA", "/root/quant/freqtrade/user_data
 PROXY = os.environ.get("QLAB_OKX_PROXY", "http://127.0.0.1:10808")
 
 
+def _ccxt_conf() -> dict:
+    conf: dict = {"timeout": 60000, "enableRateLimit": True,
+                  "options": {"fetchMarkets": {"types": ["spot", "swap"]},
+                              "adjustForTimeDifference": False}}
+    if PROXY:
+        conf["httpsProxy"] = PROXY
+    return conf
+
+
 def _write_config(path: Path, *, pairs: list[str], stake: float, wallet: float,
                   max_open: int, trading_mode: str = "futures") -> None:
     cfg = {
@@ -39,8 +48,9 @@ def _write_config(path: Path, *, pairs: list[str], stake: float, wallet: float,
             "key": "",
             "secret": "",
             "password": "",
-            "ccxt_config": {"httpsProxy": PROXY} if PROXY else {},
-            "ccxt_async_config": {"httpsProxy": PROXY} if PROXY else {},
+            # 只加载 spot/swap：OKX 的 option/future 列表又慢又占内存，是超时和 OOM 的主因
+            "ccxt_config": _ccxt_conf(),
+            "ccxt_async_config": _ccxt_conf(),
             "pair_whitelist": pairs,
             "pair_blacklist": [],
         },
@@ -109,10 +119,26 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
             "--userdir", str(tmp_path / "user_data"),
         ]
         Path(tmp_path / "user_data").mkdir(exist_ok=True)
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
-        results = sorted((tmp_path / "user_data" / "backtest_results").glob("*.zip"))
+        proc = None
+        for attempt in range(1, 3):
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+            results = sorted((tmp_path / "user_data" / "backtest_results").glob("*.zip"))
+            if results:
+                break
+            blob = (proc.stderr or "") + (proc.stdout or "")
+            transient = any(k in blob for k in ("reload_markets", "RequestTimeout",
+                                                "TemporaryError", "Connection", "timed out"))
+            if transient and attempt < 2:
+                logging.getLogger("qlab.ft").warning("市场数据拉取失败，第 %s 次重试", attempt)
+                import time as _t
+                _t.sleep(3)
+                continue
+            break
         if not results:
-            tail = (proc.stderr or proc.stdout or "")[-400:]
+            blob = (proc.stderr or "") + (proc.stdout or "")
+            if "reload_markets" in blob or "RequestTimeout" in blob:
+                raise RuntimeError("OKX 行情列表拉取超时（已重试2次）。多为代理不稳或交易所限速，稍后再试或检查 okx_proxy 配置")
+            tail = blob[-400:]
             raise RuntimeError(f"freqtrade 没产出结果：{tail}")
         with zipfile.ZipFile(results[-1]) as zf:
             payload = json.loads(zf.read([n for n in zf.namelist()
