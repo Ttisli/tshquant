@@ -33,7 +33,7 @@ export default function Workbench() {
     try { return JSON.parse(localStorage.getItem('qlab_bt_params') || '{}') } catch { return {} }
   })()
   const [start, setStart] = useState<string>(savedParams.start ?? '2025-01-01')
-  const [end, setEnd] = useState<string>(savedParams.end ?? new Date().toISOString().slice(0, 10))
+  const [end, setEnd] = useState<string>(savedParams.end ?? (() => { const d = new Date(); const p = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` })())
   const [wallet, setWallet] = useState<number>(savedParams.wallet ?? 1000)
   const [stake, setStake] = useState<number>(savedParams.stake ?? 150)
   const [maxOpen, setMaxOpen] = useState(10)
@@ -104,6 +104,27 @@ export default function Workbench() {
   const equity = r?.equity ?? []
   const trades = r?.trades ?? []
   const running = job?.status === 'queued' || job?.status === 'running'
+
+  // 曲线横轴用时间戳，并补到回测区间首尾，避免"看起来只到最后一笔成交那天"
+  const equitySeries = useMemo(() => {
+    const pts = (equity as any[])
+      .map((p: any) => ({ ts: Date.parse(String(p.date)), equity: Number(p.equity) }))
+      .filter((p) => Number.isFinite(p.ts))
+      .sort((a, b) => a.ts - b.ts)
+    const jobReq = (job as any)?.request ?? {}
+    const startStr = jobReq.start || start
+    const endStr = jobReq.end || end
+    const x0 = Date.parse(`${startStr}T00:00:00`)
+    const x1 = Date.parse(`${endStr}T23:59:59`)
+    if (!pts.length) return { data: [], x0, x1 }
+    if (Number.isFinite(x0) && pts[0].ts > x0) pts.unshift({ ts: x0, equity: pts[0].equity })
+    const lastTs = pts[pts.length - 1].ts
+    if (Number.isFinite(x1) && lastTs < x1) pts.push({ ts: x1, equity: pts[pts.length - 1].equity })
+    const lo = Number.isFinite(x0) ? x0 : pts[0].ts
+    const hi = Number.isFinite(x1) ? x1 : lastTs
+    const ticks = Array.from({ length: 6 }, (_, i) => lo + ((hi - lo) * i) / 5)
+    return { data: pts, x0: lo, x1: hi, ticks }
+  }, [equity, job, start, end])
 
   const daily = useMemo(() => {
     if (!trades.length) return []
@@ -385,12 +406,15 @@ export default function Workbench() {
                 <span className="jq-chip on">全部</span>
                 <span className="jq-chip">策略收益</span>
                 <span className="jq-chip">每日盈亏</span>
-                <span className="jq-hint">时间：{start} — {end}</span>
+                <span className="jq-hint">
+                  时间：{(job as any)?.request?.start || start} — {(job as any)?.request?.end || end}
+                  {s?.trades ? `　成交 ${s.trades} 笔，曲线按平仓顺序累加` : ''}
+                </span>
               </div>
 
               <div className="jq-chart">
                 <ResponsiveContainer width="100%" height={280}>
-                  <AreaChart data={equity}>
+                  <AreaChart data={equitySeries.data}>
                     <defs>
                       <linearGradient id="jqEq" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="#3b82f6" stopOpacity={0.25} />
@@ -398,9 +422,18 @@ export default function Workbench() {
                       </linearGradient>
                     </defs>
                     <CartesianGrid stroke="#eef1f5" />
-                    <XAxis dataKey="date" hide />
+                    <XAxis dataKey="ts" type="number" domain={[equitySeries.x0, equitySeries.x1]}
+                      tick={{ fontSize: 11 }} stroke="#9aa4b2"
+                      ticks={equitySeries.ticks}
+                      tickFormatter={(v: number) => {
+                        const d = new Date(v); const p = (n: number) => String(n).padStart(2, '0')
+                        return `${p(d.getMonth() + 1)}-${p(d.getDate())}`
+                      }}
+                      minTickGap={40} />
                     <YAxis domain={['auto', 'auto']} stroke="#9aa4b2" width={62} tick={{ fontSize: 11 }} />
-                    <Tooltip contentStyle={{ background: '#fff', border: '1px solid #e3e6eb', fontSize: 12 }} />
+                    <Tooltip
+                      contentStyle={{ background: '#fff', border: '1px solid #e3e6eb', fontSize: 12 }}
+                      labelFormatter={(v: number) => new Date(v).toLocaleString('zh-CN', { hour12: false })} />
                     <Area type="monotone" dataKey="equity" stroke="#3b82f6" strokeWidth={1.6} fill="url(#jqEq)" dot={false} />
                   </AreaChart>
                 </ResponsiveContainer>

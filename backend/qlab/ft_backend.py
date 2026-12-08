@@ -213,10 +213,15 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         st = strat[name]
         trades = st.get("trades", [])
         curve = _read_wallet_curve(results[-1])
+        by_pair_map = _by_pair(trades)
         return {
             "engine": "freqtrade",
             "strategy": name,
+            "pairs_tested": len(pairs),
+            "pairs_traded": len(by_pair_map),
+            "batch_summaries": [],
             "summary": {
+                "batches": 1,
                 "trades": st.get("total_trades", 0),
                 "final_equity": round(float(st.get("final_balance", wallet)), 2),
                 "net_pct": round((float(st.get("final_balance", wallet)) / wallet - 1) * 100, 2),
@@ -240,7 +245,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 }
                 for t in trades
             ],
-            "by_pair": _by_pair(trades),
+            "by_pair": by_pair_map,
             "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-20000:],
         }
 
