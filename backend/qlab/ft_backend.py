@@ -229,7 +229,9 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                     "pair": t.get("pair"), "side": "long",
                     "entry_price": t.get("open_rate"), "exit_price": t.get("close_rate"),
                     "pnl": round(float(t.get("profit_abs") or 0), 2),
-                    "reason": t.get("exit_reason"), "exit_ts": t.get("close_timestamp"),
+                    "reason": t.get("exit_reason"),
+                    "entry_ts": t.get("open_timestamp"), "exit_ts": t.get("close_timestamp"),
+                    "entry_date": t.get("open_date"), "exit_date": t.get("close_date"),
                 }
                 for t in trades
             ],

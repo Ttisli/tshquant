@@ -373,18 +373,19 @@ export default function Workbench() {
               </div>
               <table className="jq-table">
                 <thead>
-                  <tr><th>日期</th><th>标的</th><th>方向</th><th>成交价</th><th>平仓价</th><th>盈亏</th><th>平仓原因</th></tr>
+                  <tr><th>开仓时间</th><th>平仓时间</th><th>标的</th><th>方向</th><th>成交价</th><th>平仓价</th>
+                    <th>盈亏</th><th>平仓原因</th></tr>
                 </thead>
                 <tbody>
                   {groupDay && grouped
                     ? grouped.map(([day, list]) => (
                         <>
-                          <tr className="jq-dayrow" key={day}><td colSpan={7}>{day}　{list.length} 笔　合计 {list.reduce((a, t) => a + Number(t.pnl ?? 0), 0).toFixed(2)}</td></tr>
+                          <tr className="jq-dayrow" key={day}><td colSpan={8}>{day}　{list.length} 笔　合计 {list.reduce((a, t) => a + Number(t.pnl ?? 0), 0).toFixed(2)}</td></tr>
                           {list.map((t: any, i: number) => <TradeRow key={day + i} t={t} />)}
                         </>
                       ))
                     : trades.map((t: any, i: number) => <TradeRow key={i} t={t} />)}
-                  {!trades.length && <tr><td colSpan={7} className="empty">暂无成交</td></tr>}
+                  {!trades.length && <tr><td colSpan={8} className="empty">暂无成交</td></tr>}
                 </tbody>
               </table>
             </>
@@ -427,13 +428,23 @@ export default function Workbench() {
   )
 }
 
+function fmtTs(ms: any, fallback?: string): string {
+  const v = Number(ms ?? 0)
+  if (v > 0) {
+    const d = new Date(v)
+    const p = (n: number) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  }
+  if (fallback) return String(fallback).replace('T', ' ').slice(0, 19)
+  return '—'
+}
+
 function TradeRow({ t }: { t: any }) {
-  const ts = Number(t.exit_ts ?? 0)
-  const day = ts ? new Date(ts).toISOString().slice(0, 10) : '—'
   const pnl = Number(t.pnl ?? 0)
   return (
     <tr>
-      <td>{day}</td>
+      <td>{fmtTs(t.entry_ts, t.entry_date)}</td>
+      <td>{fmtTs(t.exit_ts, t.exit_date)}</td>
       <td>{String(t.pair).replace(':USDT', '')}</td>
       <td>买</td>
       <td>{Number(t.entry_price).toFixed(2)}</td>
