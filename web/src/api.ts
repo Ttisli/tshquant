@@ -127,6 +127,11 @@ export const api = {
   createBacktestJob: (body: Record<string, unknown>) =>
     request<{ job_id: string; status: string }>('/api/backtest/jobs', { method: 'POST', body: JSON.stringify(body) }),
   backtestJob: (id: string) => request<Record<string, any>>(`/api/backtest/jobs/${id}`),
+  pauseJob: (id: string) => request<{ paused: boolean }>(`/api/backtest/jobs/${id}/pause`, { method: 'POST' }),
+  resumeJob: (id: string) => request<{ paused: boolean }>(`/api/backtest/jobs/${id}/resume`, { method: 'POST' }),
+  cancelJob: (id: string) => request<{ canceled: boolean }>(`/api/backtest/jobs/${id}/cancel`, { method: 'POST' }),
+  backtestHistory: () => request<HistoryItem[]>('/api/backtest/history'),
+  historyItem: (id: string) => request<Record<string, any>>(`/api/backtest/history/${id}`),
   uploadStrategy: async (file: File) => {
     const form = new FormData()
     form.append('file', file)
@@ -263,6 +268,22 @@ export const dataApi = {
       body: JSON.stringify(body),
     }),
   job: (id: string) => request<DownloadJob>(`/api/datasets/jobs/${id}`),
+}
+
+export type HistoryItem = {
+  id: string
+  status: string
+  strategy?: string
+  scope?: string
+  pairs?: string[]
+  start?: string
+  end?: string
+  wallet?: number
+  stake?: number
+  max_open?: number
+  finished: number
+  summary?: { trades: number; net_pct: number; max_drawdown_pct: number; win_rate: number; profit_factor: number }
+  error?: string
 }
 
 export type Bar = { t: string; o: number; h: number; l: number; c: number; v: number }

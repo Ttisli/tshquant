@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
@@ -551,22 +552,78 @@ def bot_stop(user: str = Depends(current_user)) -> dict:
 JOBS: dict[str, dict] = {}
 JOB_LOCK = threading.Lock()
 
+HISTORY_DIR = settings.db_path.parent / "backtest_history"
+HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+HISTORY_INDEX = HISTORY_DIR / "index.json"
+
+
+def _history_load() -> list[dict]:
+    try:
+        return json.loads(HISTORY_INDEX.read_text())
+    except Exception:
+        return []
+
+
+def _history_save(items: list[dict]) -> None:
+    HISTORY_INDEX.write_text(json.dumps(items[:200], ensure_ascii=False, indent=1))
+
+
+def _history_add(job: dict, status: str) -> None:
+    """回测结束（完成/失败/取消）写一条历史，结果明细单独存 json。"""
+    req = job.get("request") or {}
+    entry = {
+        "id": job["id"],
+        "status": status,
+        "strategy": req.get("strategy"),
+        "scope": req.get("scope"),
+        "pairs": req.get("pairs") or ([req.get("pair")] if req.get("pair") else []),
+        "start": req.get("start"),
+        "end": req.get("end"),
+        "wallet": req.get("wallet"),
+        "stake": req.get("stake") or req.get("margin_per_trade"),
+        "max_open": req.get("max_open"),
+        "finished": job.get("finished") or time.time(),
+        "summary": (job.get("result") or {}).get("summary"),
+        "error": job.get("error"),
+    }
+    result = job.get("result")
+    if result:
+        try:
+            (HISTORY_DIR / f"{job['id']}.json").write_text(
+                json.dumps(result, ensure_ascii=False))
+        except Exception:
+            pass
+    items = [e for e in _history_load() if e["id"] != job["id"]]
+    items.insert(0, entry)
+    _history_save(items)
+
 
 def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
     if not JOB_LOCK.acquire(blocking=False):
-        JOBS[job_id].update({"status": "error", "error": "已有回测在跑，请等它结束"})
+        JOBS[job_id].update({"status": "error", "error": "已有回测在跑，请等它结束",
+                             "finished": time.time()})
+        _history_add(JOBS[job_id], "error")
         return
-    JOBS[job_id]["status"] = "running"
+    control = ft_backend.BacktestControl()
+    JOBS[job_id].update({"status": "running", "control": control, "paused": False})
     try:
-        result = _freqtrade_backtest(req, user)
+        result = _freqtrade_backtest(req, user, control=control)
         JOBS[job_id].update({"status": "done", "result": result, "finished": time.time()})
         log.info("回测任务 %s 完成（%s 笔）", job_id, result["summary"]["trades"])
+        _history_add(JOBS[job_id], "done")
+    except ft_backend.BacktestCanceled:
+        JOBS[job_id].update({"status": "canceled", "error": "已取消", "finished": time.time()})
+        log.info("回测任务 %s 被取消", job_id)
+        _history_add(JOBS[job_id], "canceled")
     except HTTPException as exc:
         JOBS[job_id].update({"status": "error", "error": str(exc.detail), "finished": time.time()})
+        _history_add(JOBS[job_id], "error")
     except Exception as exc:  # noqa: BLE001
         JOBS[job_id].update({"status": "error", "error": str(exc)[:300], "finished": time.time()})
         log.exception("回测任务 %s 失败", job_id)
+        _history_add(JOBS[job_id], "error")
     finally:
+        JOBS[job_id]["control"] = None
         JOB_LOCK.release()
 
 
@@ -574,10 +631,67 @@ def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
 def create_job(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
     job_id = uuid.uuid4().hex[:12]
     JOBS[job_id] = {"id": job_id, "status": "queued", "owner": user, "created": time.time(),
-                    "request": req.model_dump()}
+                    "paused": False, "request": req.model_dump()}
     threading.Thread(target=_run_job, args=(job_id, req, user), daemon=True).start()
     log.info("回测任务 %s 已提交（%s）", job_id, req.strategy or req.pair)
     return {"job_id": job_id, "status": "queued"}
+
+
+@app.post("/api/backtest/jobs/{job_id}/pause")
+def pause_job(job_id: str, user: str = Depends(current_user)) -> dict:
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    ctl = job.get("control")
+    ok = bool(ctl and ctl.pause())
+    job["paused"] = ok
+    log.info("回测任务 %s %s（操作人 %s）", job_id, "已暂停" if ok else "暂停失败", user)
+    return {"paused": ok}
+
+
+@app.post("/api/backtest/jobs/{job_id}/resume")
+def resume_job(job_id: str, user: str = Depends(current_user)) -> dict:
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    ctl = job.get("control")
+    ok = bool(ctl and ctl.resume())
+    job["paused"] = not ok and job.get("paused", False)
+    log.info("回测任务 %s %s（操作人 %s）", job_id, "已继续" if ok else "继续失败", user)
+    return {"paused": not ok and job.get("paused", False)}
+
+
+@app.post("/api/backtest/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, user: str = Depends(current_user)) -> dict:
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    ctl = job.get("control")
+    if ctl:
+        ctl.cancel = True
+        if ctl.paused:
+            ctl.resume()
+        ctl.kill()
+    else:
+        job.update({"status": "canceled", "error": "已取消", "finished": time.time()})
+        _history_add(job, "canceled")
+    log.info("回测任务 %s 取消（操作人 %s）", job_id, user)
+    return {"canceled": True}
+
+
+@app.get("/api/backtest/history")
+def backtest_history(user: str = Depends(current_user)) -> list[dict]:
+    return _history_load()
+
+
+@app.get("/api/backtest/history/{entry_id}")
+def backtest_history_item(entry_id: str, user: str = Depends(current_user)) -> dict:
+    if "/" in entry_id or ".." in entry_id:
+        raise HTTPException(status_code=400, detail="非法 id")
+    path = HISTORY_DIR / f"{entry_id}.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="没有这次回测的明细")
+    return json.loads(path.read_text())
 
 
 @app.get("/api/backtest/jobs/{job_id}")
@@ -585,16 +699,18 @@ def get_job(job_id: str, user: str = Depends(current_user)) -> dict:
     job = JOBS.get(job_id)
     if not job or job["owner"] != user:
         raise HTTPException(status_code=404, detail="任务不存在")
-    return job
+    return {k: v for k, v in job.items() if k != "control"}
 
 
 @app.get("/api/backtest/jobs")
 def list_jobs(user: str = Depends(current_user)) -> list[dict]:
-    items = [j for j in JOBS.values() if j["owner"] == user]
+    items = [{k: v for k, v in j.items() if k != "control"}
+             for j in JOBS.values() if j["owner"] == user]
     return sorted(items, key=lambda j: j["created"], reverse=True)[:20]
 
 
-def _freqtrade_backtest(req: BacktestRequest, user: str) -> dict:
+def _freqtrade_backtest(req: BacktestRequest, user: str,
+                        control: "ft_backend.BacktestControl | None" = None) -> dict:
     if not req.strategy:
         raise HTTPException(status_code=400, detail="需要指定策略类名")
     strategy_dir = PRIVATE_STRATEGY_DIR if req.scope == "private" else (UPLOAD_DIR / user.replace("@", "_"))
@@ -612,9 +728,12 @@ def _freqtrade_backtest(req: BacktestRequest, user: str) -> dict:
             stake=req.stake or req.margin_per_trade or settings.margin_per_trade,
             wallet=req.wallet or settings.equity_usdt,
             max_open=req.max_open or settings.max_open_trades,
+            control=control,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ft_backend.BacktestCanceled:
+        raise
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="回测超时（>15分钟）")
     except Exception as exc:

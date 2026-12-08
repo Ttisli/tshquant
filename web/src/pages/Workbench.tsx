@@ -12,10 +12,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { FtStrategy, api } from '../api'
+import { FtStrategy, HistoryItem, api } from '../api'
 
-type Job = { id: string; status: string; result?: any; error?: string; created: number }
-type Section = 'overview' | 'trades' | 'daily' | 'log' | 'perf' | 'code'
+type Job = { id: string; status: string; paused?: boolean; result?: any; error?: string; created: number }
+type Section = 'overview' | 'trades' | 'daily' | 'log' | 'perf' | 'code' | 'history'
 type Tab = 'edit' | 'detail'
 
 export default function Workbench() {
@@ -38,6 +38,7 @@ export default function Workbench() {
   const [section, setSection] = useState<Section>('overview')
   const [tab, setTab] = useState<Tab>('detail')
   const [msg, setMsg] = useState<string | null>(null)
+  const [history, setHistory] = useState<HistoryItem[]>([])
   const [groupDay, setGroupDay] = useState(false)
 
   useEffect(() => {
@@ -48,7 +49,8 @@ export default function Workbench() {
     }).catch(() => undefined)
     api.pairs().then((r) => { setPairs(r.swap); setSelected(r.swap) }).catch(() => undefined)
     const last = localStorage.getItem('qlab_last_job')
-    if (last) api.backtestJob(last).then((j) => { if (j.status === 'done') setJob(j as Job) }).catch(() => undefined)
+    if (last) api.backtestJob(last).then((j) => setJob(j as Job)).catch(() => undefined)
+    api.backtestHistory().then(setHistory).catch(() => undefined)
   }, [])
 
   useEffect(() => {
@@ -62,14 +64,16 @@ export default function Workbench() {
   }, [start, end, wallet, stake, maxOpen, selected])
 
   useEffect(() => {
-    if (!job || job.status === 'done' || job.status === 'error') return
+    if (!job || ['done', 'error', 'canceled'].includes(job.status)) return
     const id = setInterval(async () => {
       try {
         const j = await api.backtestJob(job.id)
         setJob(j as Job)
-        if (j.status === 'done') localStorage.setItem('qlab_last_job', job.id)
+        if (['done', 'error', 'canceled'].includes(j.status)) {
+          api.backtestHistory().then(setHistory).catch(() => undefined)
+        }
       } catch { /* ignore */ }
-    }, 3000)
+    }, 2500)
     return () => clearInterval(id)
   }, [job])
 
@@ -107,6 +111,36 @@ export default function Workbench() {
       const res = await api.saveStrategySource(scope, meta.file, code)
       setDirty(false)
       setMsg(`已保存 ${meta.file}（${res.bytes} 字节）`)
+    } catch (e) { setMsg(String(e instanceof Error ? e.message : e)) }
+  }
+
+  async function pauseJob() {
+    if (!job) return
+    try { const r = await api.pauseJob(job.id); setJob({ ...job, paused: r.paused }) }
+    catch (e) { setMsg(String(e instanceof Error ? e.message : e)) }
+  }
+
+  async function resumeJob() {
+    if (!job) return
+    try { const r = await api.resumeJob(job.id); setJob({ ...job, paused: r.paused }) }
+    catch (e) { setMsg(String(e instanceof Error ? e.message : e)) }
+  }
+
+  async function cancelJob() {
+    if (!job) return
+    try {
+      await api.cancelJob(job.id)
+      setJob({ ...job, status: 'canceled', paused: false, error: '已取消' })
+      api.backtestHistory().then(setHistory).catch(() => undefined)
+    } catch (e) { setMsg(String(e instanceof Error ? e.message : e)) }
+  }
+
+  async function loadHistory(id: string) {
+    try {
+      const full = await api.historyItem(id)
+      setJob({ id, status: 'done', result: full, created: Date.now() / 1000 })
+      setSection('overview'); setTab('detail')
+      setMsg('已加载历史回测结果')
     } catch (e) { setMsg(String(e instanceof Error ? e.message : e)) }
   }
 
@@ -154,19 +188,32 @@ export default function Workbench() {
           </label>
         </span>
         <span className="jq-sep">|</span>
-        <span>状态：{running ? '⏳ 回测中…' : job?.status === 'done' ? '✅ 回测完成' : job?.status === 'error' ? '❌ 回测失败' : '未运行'}</span>
+        <span>
+          状态：{job?.status === 'running' ? (job.paused ? '⏸ 已暂停' : '⏳ 回测中…')
+            : job?.status === 'queued' ? '排队中…'
+            : job?.status === 'done' ? '✅ 回测完成'
+            : job?.status === 'canceled' ? '⏹ 已取消'
+            : job?.status === 'error' ? '❌ 回测失败' : '未运行'}
+        </span>
         <span className="jq-sep">|</span>
         <span>币种：{selected.length} 个</span>
         <div className="jq-actions">
           <button className="jqbtn primary" onClick={run} disabled={running || !selected.length || start >= end}>
             {running ? '运行中…' : '运行回测'}
           </button>
-          <button className="jqbtn" onClick={saveCode} disabled={!dirty}>保存代码</button>
+          {job?.status === 'running' && (
+            job.paused
+              ? <button className="jqbtn" onClick={resumeJob}>继续</button>
+              : <button className="jqbtn" onClick={pauseJob}>暂停</button>
+          )}
+          {running && <button className="jqbtn" onClick={cancelJob}>取消</button>}
+          <button className="jqbtn" onClick={saveCode} disabled={!dirty || running}>保存代码</button>
         </div>
       </div>
 
       {msg && <div className="toast">{msg}</div>}
       {job?.status === 'error' && <div className="error">{job.error}</div>}
+      {job?.status === 'canceled' && <div className="toast">这次回测已取消，可重新点运行回测</div>}
 
       <div className="jq-body">
         <aside className="jq-side">
@@ -177,6 +224,7 @@ export default function Workbench() {
             ['log', '日志输出'],
             ['perf', '性能分析'],
             ['code', '策略代码'],
+            ['history', '历史回测'],
           ].map(([key, label]) => (
             <button key={key} className={section === key ? 'jqnav on' : 'jqnav'} onClick={() => setSection(key as Section)}>
               {label}
@@ -209,6 +257,48 @@ export default function Workbench() {
                   </label>
                 ))}
               </div>
+            </>
+          )}
+
+          {tab === 'detail' && section === 'history' && (
+            <>
+              <div className="jq-metrics">
+                <div className="jq-metric"><span>历史次数</span><b>{history.length}</b></div>
+                <div className="jq-metric"><span>完成</span><b>{history.filter((h) => h.status === 'done').length}</b></div>
+                <div className="jq-metric"><span>取消/失败</span>
+                  <b>{history.filter((h) => h.status !== 'done').length}</b></div>
+                <div className="jq-metric"><span>说明</span><b>点某一行加载当时结果</b></div>
+              </div>
+              <table className="jq-table">
+                <thead>
+                  <tr><th>完成时间</th><th>策略</th><th>区间</th><th>本金</th><th>每笔</th>
+                    <th>币种</th><th>笔数</th><th>收益率</th><th>回撤</th><th>胜率</th><th></th></tr>
+                </thead>
+                <tbody>
+                  {history.map((h) => (
+                    <tr key={h.id}>
+                      <td>{new Date(h.finished * 1000).toLocaleString('zh-CN', { hour12: false }).slice(5, 16)}</td>
+                      <td>{h.strategy ?? '-'}</td>
+                      <td>{h.start} ~ {h.end}</td>
+                      <td>{h.wallet ?? '-'}</td>
+                      <td>{h.stake ?? '-'}</td>
+                      <td>{(h.pairs ?? []).length}</td>
+                      <td>{h.summary?.trades ?? '-'}</td>
+                      <td className={pos(h.summary?.net_pct ?? 0)}>
+                        {h.summary ? `${h.summary.net_pct}%` : h.status}
+                      </td>
+                      <td>{h.summary ? `${h.summary.max_drawdown_pct}%` : '-'}</td>
+                      <td>{h.summary ? `${h.summary.win_rate}%` : '-'}</td>
+                      <td>
+                        {h.status === 'done'
+                          ? <button className="jqbtn" onClick={() => loadHistory(h.id)}>查看</button>
+                          : <span className="jq-hint">{h.error?.slice(0, 12) ?? '—'}</span>}
+                      </td>
+                    </tr>
+                  ))}
+                  {!history.length && <tr><td colSpan={11} className="empty">还没有历史回测，跑一次就会记下来</td></tr>}
+                </tbody>
+              </table>
             </>
           )}
 

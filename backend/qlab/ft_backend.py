@@ -13,6 +13,53 @@ import zipfile
 from pathlib import Path
 
 FREQTRADE_BIN = os.environ.get("QLAB_FREQTRADE_BIN", "/usr/local/bin/freqtrade")
+
+
+class BacktestCanceled(RuntimeError):
+    """用户主动取消回测。"""
+
+
+class BacktestControl:
+    """回测任务的控制器：注册子进程，支持暂停/取消。"""
+
+    def __init__(self) -> None:
+        self.proc = None
+        self.cancel = False
+        self.paused = False
+
+    def register(self, proc) -> None:
+        self.proc = proc
+
+    def should_cancel(self) -> bool:
+        return self.cancel
+
+    def _signal(self, sig) -> bool:
+        import signal as _sig
+        p = self.proc
+        if not p or p.poll() is not None:
+            return False
+        try:
+            os.killpg(os.getpgid(p.pid), sig)
+            return True
+        except Exception:
+            try:
+                p.send_signal(sig)
+                return True
+            except Exception:
+                return False
+
+    def pause(self) -> bool:
+        self.paused = self._signal(__import__("signal").SIGSTOP)
+        return self.paused
+
+    def resume(self) -> bool:
+        ok = self._signal(__import__("signal").SIGCONT)
+        if ok:
+            self.paused = False
+        return ok
+
+    def kill(self) -> None:
+        self._signal(__import__("signal").SIGKILL)
 # 历史K线目录（freqtrade 的 user_data/data/<exchange>）
 DATA_ROOT = Path(os.environ.get("QLAB_FT_DATA", "/root/quant/freqtrade/user_data/data/okx"))
 PROXY = os.environ.get("QLAB_OKX_PROXY", "http://127.0.0.1:10808")
@@ -89,7 +136,8 @@ def ensure_timeframes(pairs: list[str], extra: ("tuple[str, ...]") = ("1h",)) ->
 
 
 def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
-                 stake: float, wallet: float, max_open: int, timeout: int = 900) -> dict:
+                 stake: float, wallet: float, max_open: int, timeout: int = 900,
+                 control: BacktestControl | None = None) -> dict:
     strategy_dir = Path(strategy_dir)
     if not (strategy_dir / f"{strategy}.py").exists():
         raise FileNotFoundError(f"策略文件不存在：{strategy_dir / (strategy + '.py')}")
@@ -120,12 +168,28 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         ]
         Path(tmp_path / "user_data").mkdir(exist_ok=True)
         proc = None
+        out_path = tmp_path / "ft.log"
         for attempt in range(1, 3):
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+            if control is not None and control.should_cancel():
+                raise BacktestCanceled("已取消")
+            with out_path.open("w") as fh:
+                proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
+                                        text=True, env=env, start_new_session=True)
+                if control is not None:
+                    control.register(proc)
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    raise
+            if control is not None:
+                control.register(None)
+                if control.should_cancel():
+                    raise BacktestCanceled("已取消")
             results = sorted((tmp_path / "user_data" / "backtest_results").glob("*.zip"))
             if results:
                 break
-            blob = (proc.stderr or "") + (proc.stdout or "")
+            blob = out_path.read_text(errors="replace")
             transient = any(k in blob for k in ("reload_markets", "RequestTimeout",
                                                 "TemporaryError", "Connection", "timed out"))
             if transient and attempt < 2:
@@ -135,7 +199,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 continue
             break
         if not results:
-            blob = (proc.stderr or "") + (proc.stdout or "")
+            blob = out_path.read_text(errors="replace") if out_path.exists() else ""
             if "reload_markets" in blob or "RequestTimeout" in blob:
                 raise RuntimeError("OKX 行情列表拉取超时（已重试2次）。多为代理不稳或交易所限速，稍后再试或检查 okx_proxy 配置")
             tail = blob[-400:]
@@ -170,27 +234,29 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 for t in trades
             ],
             "by_pair": _by_pair(trades),
-            "log": (proc.stdout or "")[-2000:],
+            "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-2000:],
         }
 
 
 def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                          stake: float, wallet: float, max_open: int, batch_size: int = 6,
-                         timeout: int = 900) -> dict:
+                         timeout: int = 900, control: BacktestControl | None = None) -> dict:
     """分批跑同一策略，再把结果合并，避免一次性加载全部币导致内存打爆。"""
     if len(pairs) <= batch_size:
         return run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=pairs,
                             timerange=timerange, stake=stake, wallet=wallet,
-                            max_open=max_open, timeout=timeout)
+                            max_open=max_open, timeout=timeout, control=control)
 
     batches = [pairs[i:i + batch_size] for i in range(0, len(pairs), batch_size)]
     log = logging.getLogger("qlab.ft")
     results = []
     for idx, batch in enumerate(batches, 1):
         log.info("分批回测 %s/%s：%s 个币", idx, len(batches), len(batch))
+        if control is not None and control.should_cancel():
+            raise BacktestCanceled("已取消")
         results.append(run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=batch,
                                     timerange=timerange, stake=stake, wallet=wallet,
-                                    max_open=max_open, timeout=timeout))
+                                    max_open=max_open, timeout=timeout, control=control))
     trades = [t for r in results for t in r["trades"]]
     merged_curve = _merge_curves([r.get("equity") or [] for r in results], wallet)
     by_pair: dict[str, dict] = {}
