@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -53,11 +54,42 @@ def _write_config(path: Path, *, pairs: list[str], stake: float, wallet: float,
     path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1))
 
 
+def ensure_timeframes(pairs: list[str], extra: ("tuple[str, ...]") = ("1h",)) -> list[str]:
+    """保证每个币都有策略需要的辅助周期数据；缺的从 5m 重采样补齐。返回补齐的列表。"""
+    import pandas as pd
+
+    created = []
+    fut_dir = DATA_ROOT / "futures"
+    for pair in pairs:
+        stem = pair.replace("/", "_").replace(":", "_")
+        src = fut_dir / f"{stem}-5m-futures.feather"
+        if not src.exists():
+            continue
+        for tf in extra:
+            dst = fut_dir / f"{stem}-{tf}-futures.feather"
+            if dst.exists():
+                continue
+            df = pd.read_feather(src)
+            df = df.set_index("date").resample(tf).agg(
+                {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+            ).dropna().reset_index()
+            df.to_feather(dst)
+            created.append(dst.name)
+    return created
+
+
 def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                  stake: float, wallet: float, max_open: int, timeout: int = 900) -> dict:
     strategy_dir = Path(strategy_dir)
     if not (strategy_dir / f"{strategy}.py").exists():
         raise FileNotFoundError(f"策略文件不存在：{strategy_dir / (strategy + '.py')}")
+
+    try:
+        built = ensure_timeframes(pairs)
+        if built:
+            logging.getLogger("qlab.ft").info("自动补齐辅助周期：%s", ", ".join(built))
+    except Exception:  # 补齐失败不影响主流程，让 freqtrade 自己报错
+        pass
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
