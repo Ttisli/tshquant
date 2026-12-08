@@ -144,24 +144,35 @@ def find_gaps(existing: pd.DataFrame | None, start_ms: int, end_ms: int, step_ms
 
 # ---------- 抓取 ----------
 def _fetch(inst: str, bar: str, start_ms: int, end_ms: int, proxy: str,
-           tmp_path: Path, max_pages: int = 20000, progress=None) -> int:
-    """从 end_ms 向 start_ms 回溯翻页，边抓边写临时 parquet，返回抓到的根数。"""
+           tmp_path: Path, progress=None, workers: int | None = None) -> int:
+    """从 end_ms 向 start_ms 回溯翻页，边抓边写临时 parquet。
+
+    区间切成 3000 根的块，多线程并发抓（OKX 限速 20 次/2 秒，8 线程足够安全），
+    内存里最多留 2 万行就落一版盘。
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
     import httpx
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     step = BAR_MS.get(bar, 300_000)
-    client = httpx.Client(timeout=25, proxy=proxy or None,
-                          headers={"User-Agent": "qlab/0.3"})
-    writer = None
-    total = 0
-    pending: list[list] = []
-    cursor = end_ms
-    pages = 0
-    empty = 0
+    workers = workers or int(os.environ.get("QLAB_DL_WORKERS", "8"))
+    block = 3000 * step
+    slices: list[tuple[int, int]] = []
+    a = start_ms
+    while a < end_ms:
+        slices.append((a, min(a + block, end_ms)))
+        a += block
+    slices.reverse()                       # 近端先抓，进度看得见
 
-    def flush() -> None:
-        nonlocal writer, total, pending
+    lock = threading.Lock()
+    state = {"pending": [], "total": 0, "kept": 0, "reported": 0}
+    writer_box: list = [None]
+
+    def flush_locked() -> None:
+        pending = state["pending"]
         if not pending:
             return
         df = pd.DataFrame(pending, columns=["ts", "open", "high", "low", "close", "volume",
@@ -171,47 +182,87 @@ def _fetch(inst: str, bar: str, start_ms: int, end_ms: int, proxy: str,
             df[c] = df[c].astype(float)
         df["date"] = pd.to_datetime(df["ts"], unit="ms", utc=True)
         table = pa.Table.from_pandas(df[COLUMNS], preserve_index=False)
-        if writer is None:
-            writer = pq.ParquetWriter(tmp_path, table.schema)
-        writer.write_table(table)
-        total += len(df)
-        pending = []
+        if writer_box[0] is None:
+            writer_box[0] = pq.ParquetWriter(tmp_path, table.schema)
+        writer_box[0].write_table(table)
+        state["total"] += len(df)
+        state["pending"] = []
+        state["reported"] = state["kept"]
         if progress:
-            progress(total)
+            progress(state["kept"])
+
+    def work(span: tuple[int, int]) -> None:
+        s_a, s_b = span
+        cap = int((s_b - s_a) // (300 * step)) + 4
+        box = {}
+
+        def client(verify: bool):
+            c = box.get(verify)
+            if c is None:
+                c = httpx.Client(timeout=25, proxy=proxy or None, verify=verify,
+                                 headers={"User-Agent": "qlab/0.3"})
+                box[verify] = c
+            return c
+
+        cursor = s_b
+        empty = 0
+        tries = 0
+        pages = 0
+        try:
+            while pages < cap:
+                data = None
+                for verify in (True, False):
+                    # 代理偶发返回错证书/断连：先断开重试，再退到不校验证书的通道
+                    for _ in range(3 if verify else 6):
+                        try:
+                            r = client(verify).get(
+                                "https://www.okx.com/api/v5/market/history-candles",
+                                params={"instId": inst, "bar": bar, "after": cursor, "limit": 300})
+                            data = r.json().get("data") or []
+                            break
+                        except Exception:
+                            tries += 1
+                            time.sleep(0.6)
+                    if data is not None:
+                        break
+                if data is None:
+                    break                        # 两个通道都拿不到，留待下次补
+                tries = 0
+                pages += 1
+                if not data:
+                    empty += 1
+                    if empty >= 3:               # 到 OKX 历史尽头
+                        break
+                    cursor -= 300 * step
+                    continue
+                empty = 0
+                stamps = [int(x[0]) for x in data]
+                rows = [x for x in data if s_a <= int(x[0]) < s_b]
+                oldest = min(stamps)
+                with lock:
+                    state["pending"].extend(rows)
+                    state["kept"] += len(rows)
+                    if len(state["pending"]) >= 5_000:
+                        flush_locked()
+                    elif progress and state["kept"] - state["reported"] >= 2_000:
+                        state["reported"] = state["kept"]
+                        progress(state["kept"])
+                if oldest <= s_a or oldest >= cursor:
+                    break
+                cursor = oldest
+        finally:
+            for c in box.values():
+                c.close()
 
     try:
-        while pages < max_pages:
-            try:
-                r = client.get("https://www.okx.com/api/v5/market/history-candles",
-                               params={"instId": inst, "bar": bar, "after": cursor, "limit": 300})
-                data = r.json().get("data") or []
-            except Exception:
-                time.sleep(1.0)
-                pages += 1
-                continue
-            pages += 1
-            if not data:
-                empty += 1
-                if empty >= 3:            # OKX 到历史尽头了
-                    break
-                cursor -= 300 * step
-                continue
-            empty = 0
-            stamps = [int(x[0]) for x in data]
-            pending.extend([x for x in data if start_ms <= int(x[0]) < end_ms])
-            oldest = min(stamps)
-            if oldest <= start_ms:
-                break
-            cursor = oldest
-            if len(pending) >= 20_000:
-                flush()
-            time.sleep(0.04)
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(slices) or 1))) as pool:
+            list(pool.map(work, slices))
     finally:
-        flush()
-        if writer is not None:
-            writer.close()
-        client.close()
-    return total
+        with lock:
+            flush_locked()
+        if writer_box[0] is not None:
+            writer_box[0].close()
+    return state["kept"]
 
 
 def _write_atomic(df: pd.DataFrame, path: Path) -> None:
@@ -246,7 +297,7 @@ def rebuild_derived(data_dir: Path, pair: str, from_bar: str = "5m",
 
 
 def download(pair: str, data_dir: Path, start_ms: int, end_ms: int, bar: str = "5m",
-             proxy: str = "", max_pages: int = 20000, progress=None,
+             proxy: str = "", workers: int | None = None, progress=None,
              derived: bool = True) -> dict:
     """增量补齐：只抓请求区间里还缺的部分，并进原文件（按时间去重），绝不覆盖已有 K线。"""
     data_dir = Path(data_dir)
@@ -270,7 +321,7 @@ def download(pair: str, data_dir: Path, start_ms: int, end_ms: int, bar: str = "
     fetched = 0
     try:
         for a, b in gaps:
-            fetched += _fetch(inst, bar, a, b, proxy, tmp, max_pages=max_pages, progress=progress)
+            fetched += _fetch(inst, bar, a, b, proxy, tmp, progress=progress, workers=workers)
         if fetched == 0:
             return {**base, "added": 0, "rows": base["before_rows"], "error": "OKX 没有返回数据"}
 

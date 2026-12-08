@@ -129,7 +129,21 @@ export default function Data() {
             <span>进度 {job.done_pairs}/{job.total_pairs}</span>
             <span className="jq-sep">|</span>
             <span>新增 K 线 {job.added.toLocaleString()} 根</span>
-            {job.current && <><span className="jq-sep">|</span><span>{job.current} 已抓 {job.current_rows?.toLocaleString() ?? 0}</span></>}
+            {job.current && (
+              <>
+                <span className="jq-sep">|</span>
+                <span>
+                  {job.current} 已抓 {(job.current_rows ?? 0).toLocaleString()} 根
+                  {job.expected_per_pair ? ` / 区间约 ${job.expected_per_pair.toLocaleString()} 根` : ''}
+                </span>
+              </>
+            )}
+            <span className="jq-sep">|</span>
+            <span className="jq-hint">
+              {job.expected_per_pair && job.current_rows
+                ? `本币进度 ${Math.min(100, Math.round((job.current_rows / job.expected_per_pair) * 100))}%`
+                : ''}
+            </span>
           </div>
         )}
 

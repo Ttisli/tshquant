@@ -21,7 +21,7 @@ from .config import get_settings
 from .data import load_local, slice_range
 from .engine import Engine
 from .logs import ring, setup_logging
-from .datasets import download as download_dataset
+from .datasets import BAR_MS, download as download_dataset
 from .live import fetch_candles as live_candles
 from . import ft_backend
 from .datasets import scan as scan_datasets
@@ -380,6 +380,8 @@ def _run_download(job_id: str, req: DownloadRequest, user: str) -> None:
     job["status"] = "running"
     s_ms = int(pd.Timestamp(req.start, tz="UTC").timestamp() * 1000)
     e_ms = int(pd.Timestamp(req.end, tz="UTC").timestamp() * 1000)
+    step = BAR_MS.get(req.bar, 300_000)
+    job["expected_per_pair"] = max(0, (e_ms - s_ms) // step)
     try:
         for i, pair in enumerate(req.pairs, 1):
             job.update({"done_pairs": i - 1, "current": pair,

@@ -179,6 +179,7 @@ export type DownloadJob = {
   done_pairs: number
   current: string | null
   current_rows: number
+  expected_per_pair: number
   added: number
   progress: string
   error?: string
