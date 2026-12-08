@@ -1,22 +1,22 @@
 import { useEffect, useMemo, useState } from 'react'
 import Auth from './Auth'
-import Backtest from './pages/Backtest'
 import Data from './pages/Data'
 import Market from './pages/Market'
 import Settings from './pages/Settings'
+import Workbench from './pages/Workbench'
 import Dashboard from './pages/Dashboard'
 import Logs from './pages/Logs'
 import Strategies from './pages/Strategies'
 import { LogLine, Status, Trade, api, auth, wsUrl } from './api'
 
-type Tab = 'dashboard' | 'strategies' | 'market' | 'data' | 'backtest' | 'logs' | 'settings'
+type Tab = 'workbench' | 'dashboard' | 'strategies' | 'market' | 'data' | 'logs' | 'settings'
 
 const TABS: { id: Tab; label: string }[] = [
+  { id: 'workbench', label: '回测工作台' },
   { id: 'dashboard', label: '总览' },
   { id: 'strategies', label: '策略' },
   { id: 'market', label: '行情' },
   { id: 'data', label: '数据' },
-  { id: 'backtest', label: '回测' },
   { id: 'logs', label: '日志' },
   { id: 'settings', label: '设置' },
 ]
@@ -24,7 +24,7 @@ const TABS: { id: Tab; label: string }[] = [
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(auth.token))
   const [email, setEmail] = useState('')
-  const [tab, setTab] = useState<Tab>('dashboard')
+  const [tab, setTab] = useState<Tab>('workbench')
   const [status, setStatus] = useState<Status | null>(null)
   const [trades, setTrades] = useState<Trade[]>([])
   const [live, setLive] = useState<LogLine[]>([])
@@ -112,7 +112,7 @@ export default function App() {
         {tab === 'logs' && <Logs live={live} />}
         {tab === 'market' && <Market pairs={status?.pairs ?? ['BTC/USDT:USDT']} />}
         {tab === 'data' && <Data />}
-        {tab === 'backtest' && <Backtest />}
+        {tab === 'workbench' && <Workbench />}
         {tab === 'settings' && <Settings />}
       </main>
     </div>
