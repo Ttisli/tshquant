@@ -32,6 +32,7 @@ DB_PATH = RUNTIME / "bot_trades.sqlite"
 LOG_PATH = RUNTIME / "bot.log"
 EVENTS_PATH = RUNTIME / "bot_events.jsonl"      # 开仓/平仓流水，永久追加，不会被日志轮询冲掉
 STOP_FLAG = RUNTIME / "bot_stopped.flag"        # 用户手动停止过：网页重启不再自动接管
+DESIRED = RUNTIME / "bot_desired.json"          # 期望状态：running / stopped，供守护脚本判断
 API_PORT = 8099
 API_USER = "qlab"
 API_PASSWORD = "qlab-bot-local"
@@ -390,6 +391,10 @@ class BotManager:
             self._token = None
             if STOP_FLAG.exists():        # 用户重新启动：撤销停止标记，允许后续接管
                 STOP_FLAG.unlink()
+            DESIRED.write_text(json.dumps({"state": "running", "strategy": strategy,
+                                           "pairs": pairs, "stake": stake,
+                                           "max_open": max_open, "dry_run": dry_run},
+                                          ensure_ascii=False, indent=1))
             self.info = {"strategy": strategy, "strategy_path": str(strategy_path),
                          "pairs": pairs, "stake": stake, "max_open": max_open,
                          "dry_run": dry_run, "started": time.time(), "pid": self.proc.pid,
@@ -406,6 +411,7 @@ class BotManager:
                 self.pid = None
                 STOP_FLAG.parent.mkdir(parents=True, exist_ok=True)
                 STOP_FLAG.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
+                DESIRED.write_text(json.dumps({"state": "stopped"}, ensure_ascii=False))
                 return {"stopped": False, "reason": "没在跑"}
             if self.proc is None:
                 import signal
@@ -423,6 +429,7 @@ class BotManager:
             pid = self.proc.pid
             STOP_FLAG.parent.mkdir(parents=True, exist_ok=True)
             STOP_FLAG.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
+            DESIRED.write_text(json.dumps({"state": "stopped"}, ensure_ascii=False))
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=25)
@@ -437,7 +444,16 @@ class BotManager:
             return self.proc.poll() is None
         if self.pid:
             return Path(f"/proc/{self.pid}").exists()
-        return False
+        return self._probe_alive()
+
+    def _probe_alive(self) -> bool:
+        """进程不是自己启的也认：直接探 8099 的 REST 接口。"""
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{API_PORT}/api/v1/ping", timeout=1.5) as r:
+                return r.status == 200
+        except Exception:
+            return False
 
     # ---------- 状态 ----------
     def _api(self, path: str, method: str = "GET", body: dict | None = None) -> dict | None:
@@ -582,8 +598,28 @@ class BotManager:
             out.append(line[:300])
         return out
 
+    def _info_from_config(self) -> dict:
+        try:
+            conf = json.loads(CONFIG_PATH.read_text())
+            return {"strategy": conf.get("bot_name") and self.info.get("strategy"),
+                    "pairs": conf["exchange"]["pair_whitelist"],
+                    "stake": float(conf["stake_amount"]),
+                    "max_open": int(conf["max_open_trades"]),
+                    "dry_run": bool(conf["dry_run"]),
+                    "mode": "dry_run" if conf["dry_run"] else "okx_demo",
+                    "adopted": True}
+        except Exception:
+            return {}
+
     def snapshot(self) -> dict:
         alive = self.running()
+        if alive and not self.info:
+            self.info = self._info_from_config()
+            try:
+                cfg = json.loads(CONFIG_PATH.read_text())
+                self.info["strategy"] = self.info.get("strategy") or cfg.get("bot_name")
+            except Exception:
+                pass
         if alive:
             try:
                 self.sync_events()
