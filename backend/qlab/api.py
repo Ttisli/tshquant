@@ -505,6 +505,18 @@ def bot_strategies(user: str = Depends(current_user)) -> dict:
             "running": app.state.bot.running()}
 
 
+@app.get("/api/bot/log")
+def bot_log(page: int = 0, size: int = 200, user: str = Depends(current_user)) -> dict:
+    """机器人日志分页：page=0 最新一页，size 上限 1000。"""
+    return app.state.bot.log_page(page=max(0, page), size=max(20, min(size, 1000)))
+
+
+@app.get("/api/bot/events")
+def bot_events(page: int = 0, size: int = 20, user: str = Depends(current_user)) -> dict:
+    """交易流水分页，新的在前。"""
+    return app.state.bot.events_page(page=max(0, page), size=max(5, min(size, 200)))
+
+
 @app.post("/api/bot/start")
 def bot_start(req: BotStartRequest, user: str = Depends(current_user)) -> dict:
     pairs = req.pairs or [p for p in PAIRS]

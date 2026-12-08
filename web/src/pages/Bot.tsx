@@ -14,6 +14,10 @@ export default function Bot() {
   const [dryRun, setDryRun] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [logPageData, setLogPageData] = useState<{ lines: string[]; total: number; page: number; pages: number } | null>(null)
+  const [logPageNo, setLogPageNo] = useState(0)
+  const [evPageData, setEvPageData] = useState<{ items: import('../api').BotEvent[]; total: number; page: number; pages: number } | null>(null)
+  const [evPageNo, setEvPageNo] = useState(0)
   const timer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -49,6 +53,14 @@ export default function Bot() {
     timer.current = window.setInterval(tick, 5000)
     return () => { if (timer.current) window.clearInterval(timer.current) }
   }, [])
+
+  useEffect(() => {
+    botApi.logPage(logPageNo).then(setLogPageData).catch(() => undefined)
+  }, [logPageNo, snap?.log?.length])
+
+  useEffect(() => {
+    botApi.eventsPage(evPageNo).then(setEvPageData).catch(() => undefined)
+  }, [evPageNo, snap?.events?.length])
 
   const info = snap?.info ?? {}
   const running = snap?.running ?? false
@@ -234,14 +246,16 @@ export default function Bot() {
       <section className="panel">
         <div className="panel-head">
           <h2>交易流水 · 开平仓永久保留</h2>
-          <span className="jq-hint">共 {(snap?.events ?? []).length} 条，不受日志轮询影响</span>
+          <span className="jq-hint">
+            共 {evPageData?.total ?? 0} 条 · 第 {(evPageData?.page ?? 0) + 1}/{evPageData?.pages ?? 1} 页
+          </span>
         </div>
         <table className="jq-table">
           <thead>
             <tr><th>时间</th><th>动作</th><th>币种</th><th>价格</th><th>数量</th><th>保证金</th><th>杠杆</th><th>盈亏</th><th>收益率</th><th>原因</th></tr>
           </thead>
           <tbody>
-            {(snap?.events ?? []).map((e, i) => (
+            {(evPageData?.items ?? snap?.events ?? []).map((e, i) => (
               <tr key={i}>
                 <td>{e.ts ?? ''}</td>
                 <td className={e.type === 'open' ? 'num-pos' : e.type === 'close' ? 'num-neg' : ''}>
@@ -262,14 +276,36 @@ export default function Bot() {
                 <td>{e.reason ?? (e.mode ?? '')}</td>
               </tr>
             ))}
-            {!(snap?.events ?? []).length && <tr><td colSpan={10} className="empty">还没有交易流水</td></tr>}
+            {!(evPageData?.items ?? snap?.events ?? []).length
+              && <tr><td colSpan={10} className="empty">还没有交易流水</td></tr>}
           </tbody>
         </table>
+        <div className="jq-params" style={{ marginTop: 10 }}>
+          <button className="jqbtn" onClick={() => setEvPageNo(0)} disabled={(evPageData?.page ?? 0) === 0}>最新</button>
+          <button className="jqbtn" onClick={() => setEvPageNo((p) => Math.max(0, p - 1))}
+            disabled={(evPageData?.page ?? 0) === 0}>上一页</button>
+          <button className="jqbtn" onClick={() => setEvPageNo((p) => Math.min((evPageData?.pages ?? 1) - 1, p + 1))}
+            disabled={(evPageData?.page ?? 0) >= (evPageData?.pages ?? 1) - 1}>下一页</button>
+          <span className="jq-hint">第 {(evPageData?.page ?? 0) + 1} / {evPageData?.pages ?? 1} 页，每页 20 条</span>
+        </div>
       </section>
 
       <section className="panel">
-        <div className="panel-head"><h2>机器人日志（最近 200 行）</h2></div>
-        <pre className="jq-log">{(snap?.log ?? []).join('\n') || '（暂无日志）'}</pre>
+        <div className="panel-head">
+          <h2>机器人日志</h2>
+          <span className="jq-hint">
+            共 {(logPageData?.total ?? 0).toLocaleString()} 行 · 第 {(logPageData?.page ?? 0) + 1}/{logPageData?.pages ?? 1} 页
+          </span>
+        </div>
+        <pre className="jq-log">{((logPageData?.lines ?? snap?.log ?? []).join('\n')) || '（暂无日志）'}</pre>
+        <div className="jq-params" style={{ marginTop: 10 }}>
+          <button className="jqbtn" onClick={() => setLogPageNo(0)} disabled={(logPageData?.page ?? 0) === 0}>最新</button>
+          <button className="jqbtn" onClick={() => setLogPageNo((p) => Math.max(0, p - 1))}
+            disabled={(logPageData?.page ?? 0) === 0}>上一页</button>
+          <button className="jqbtn" onClick={() => setLogPageNo((p) => Math.min((logPageData?.pages ?? 1) - 1, p + 1))}
+            disabled={(logPageData?.page ?? 0) >= (logPageData?.pages ?? 1) - 1}>下一页</button>
+          <span className="jq-hint">page 0 是最新一页，往右翻是更早的日志</span>
+        </div>
       </section>
     </>
   )

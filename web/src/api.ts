@@ -208,6 +208,12 @@ export const botApi = {
     dry_run: boolean
   }) => request<Record<string, any>>('/api/bot/start', { method: 'POST', body: JSON.stringify(body) }),
   stop: () => request<Record<string, any>>('/api/bot/stop', { method: 'POST' }),
+  logPage: (page: number, size = 200) =>
+    request<{ lines: string[]; total: number; page: number; size: number; pages: number }>(
+      `/api/bot/log?page=${page}&size=${size}`),
+  eventsPage: (page: number, size = 20) =>
+    request<{ items: BotEvent[]; total: number; page: number; size: number; pages: number }>(
+      `/api/bot/events?page=${page}&size=${size}`),
 }
 
 export const configApi = {

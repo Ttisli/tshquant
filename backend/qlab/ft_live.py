@@ -300,7 +300,7 @@ class BotManager:
             if PROXY:                     # 兜底：freqtrade 里有些直连 requests（如汇率）也走代理
                 env.setdefault("HTTP_PROXY", PROXY)
                 env.setdefault("HTTPS_PROXY", PROXY)
-            LOG_PATH.write_text("")
+            # 不截断日志：freqtrade 用追加方式写，保留历史才能翻页
             out = open(RUNTIME / "bot_stdout.log", "ab", buffering=0)
             self.proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env,
                                          start_new_session=True)
@@ -441,6 +441,35 @@ class BotManager:
                  "close_rate": r[4], "stake": r[5], "profit_pct": round(float(r[6] or 0) * 100, 2),
                  "profit_abs": round(float(r[7] or 0), 3), "exit_reason": r[8], "leverage": r[9]}
                 for r in rows]
+
+    def log_page(self, page: int = 0, size: int = 200) -> dict:
+        """按页读日志：page=0 是最新一页，往回翻 page 递增。"""
+        if not LOG_PATH.exists():
+            return {"lines": [], "total": 0, "page": 0, "size": size, "pages": 0}
+        try:
+            all_lines = LOG_PATH.read_text(errors="replace").splitlines()
+        except Exception:
+            return {"lines": [], "total": 0, "page": 0, "size": size, "pages": 0}
+        total = len(all_lines)
+        pages = max(1, (total + size - 1) // size)
+        page = max(0, min(page, pages - 1))
+        end = total - page * size
+        start = max(0, end - size)
+        chunk = all_lines[start:end] if end > 0 else []
+        return {"lines": [self._clean(l) for l in chunk], "total": total,
+                "page": page, "size": size, "pages": pages}
+
+    def events_page(self, page: int = 0, size: int = 20) -> dict:
+        rows = self.events(limit=10_000)          # 已按时间倒序
+        total = len(rows)
+        pages = max(1, (total + size - 1) // size)
+        page = max(0, min(page, pages - 1))
+        return {"items": rows[page * size:(page + 1) * size], "total": total,
+                "page": page, "size": size, "pages": pages}
+
+    @staticmethod
+    def _clean(line: str) -> str:
+        return re.sub(r"^\S+ - \S+ - \d+ - [\w.]+ - ", "", line)[:300]
 
     def log_tail(self, lines: int = 60) -> list[str]:
         if not LOG_PATH.exists():
