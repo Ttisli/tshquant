@@ -31,11 +31,13 @@ export default function Bot() {
     if (saved) {
       try {
         const s = JSON.parse(saved)
-        if (typeof s.stake === 'number') setStake(s.stake)
-        if (typeof s.maxOpen === 'number') setMaxOpen(s.maxOpen)
-        if (Array.isArray(s.picked) && s.picked.length) setPicked(s.picked)
-        if (typeof s.strategy === 'string' && s.strategy) setStrategy(s.strategy)
-        if (typeof s.dryRun === 'boolean') setDryRun(s.dryRun)
+        if (!s.running) {
+          if (typeof s.stake === 'number') setStake(s.stake)
+          if (typeof s.maxOpen === 'number') setMaxOpen(s.maxOpen)
+          if (Array.isArray(s.picked) && s.picked.length) setPicked(s.picked)
+          if (typeof s.strategy === 'string' && s.strategy) setStrategy(s.strategy)
+          if (typeof s.dryRun === 'boolean') setDryRun(s.dryRun)
+        }
       } catch { /* ignore */ }
     }
     return () => { if (timer.current) window.clearInterval(timer.current) }
@@ -48,12 +50,27 @@ export default function Bot() {
     return () => { if (timer.current) window.clearInterval(timer.current) }
   }, [])
 
-  useEffect(() => {
-    localStorage.setItem(JOB_KEY, JSON.stringify({ stake, maxOpen, picked, strategy, dryRun }))
-  }, [stake, maxOpen, picked, strategy, dryRun])
-
   const info = snap?.info ?? {}
   const running = snap?.running ?? false
+  const syncedKey = useRef<string>('')
+
+  useEffect(() => {
+    if (!running) return
+    const key = `${info.strategy}|${info.started ?? ''}|${(snap?.whitelist ?? []).length}`
+    if (syncedKey.current === key) return
+    syncedKey.current = key
+    if (info.strategy) setStrategy(info.strategy)
+    if (typeof info.stake === 'number') setStake(info.stake)
+    if (typeof info.max_open === 'number') setMaxOpen(info.max_open)
+    if (typeof info.dry_run === 'boolean') setDryRun(info.dry_run)
+    const live = snap?.whitelist ?? []
+    if (live.length) setPicked(live)
+    else if (Array.isArray(info.pairs) && info.pairs.length) setPicked(info.pairs)
+  }, [running, info.strategy, info.started, info.stake, info.max_open, info.dry_run, snap?.whitelist, info.pairs])
+  useEffect(() => {
+    localStorage.setItem(JOB_KEY, JSON.stringify({ stake, maxOpen, picked, strategy, dryRun, running }))
+  }, [stake, maxOpen, picked, strategy, dryRun, running])
+
   const profit = snap?.profit ?? {}
   const chosen = strategies.find((s) => s.class === strategy)
 
@@ -127,6 +144,13 @@ export default function Bot() {
           <button className="jqbtn" onClick={() => setPicked([])} disabled={running}>全不选</button>
         </div>
 
+        {running && (
+          <div className="jq-hint" style={{ marginBottom: 6 }}>
+            运行中：实际生效 {(snap?.whitelist ?? []).length} 个币
+            {info.pairs && info.pairs.length !== (snap?.whitelist ?? []).length
+              ? `（启动时选了 ${info.pairs.length} 个，不支持的已被交易所剔除）` : ''}
+          </div>
+        )}
         <div className="pairgrid">
           {pairs.map((p) => (
             <label className="pairitem" key={p}>

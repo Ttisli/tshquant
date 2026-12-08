@@ -287,6 +287,11 @@ class BotManager:
             "winrate": round(float(data.get("winrate") or 0) * 100, 1),
         }
 
+    def whitelist(self) -> list[str]:
+        """运行中实际生效的币种（模拟盘会把不支持的币剔掉）。"""
+        data = self._api("/api/v1/whitelist")
+        return list((data or {}).get("whitelist") or [])
+
     def balance(self) -> dict:
         data = self._api("/api/v1/balance")
         if not data:
@@ -338,6 +343,7 @@ class BotManager:
             "running": alive,
             "info": self.info,
             "pid": self.pid,
+            "whitelist": self.whitelist() if alive else [],
             "open_trades": self.open_trades() if alive else [],
             "profit": self.profit() if alive else {},
             "balance": self.balance() if alive else {},

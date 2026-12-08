@@ -168,6 +168,7 @@ export type BotSnapshot = {
   running: boolean
   pid: number | null
   info: Record<string, any>
+  whitelist: string[]
   open_trades: BotTrade[]
   profit: Record<string, any>
   balance: { balance?: number; available?: number; symbol?: string } | Record<string, never>
