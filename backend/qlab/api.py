@@ -1,20 +1,27 @@
-"""FastAPI 应用：REST + WebSocket，前端只依赖这几个接口。"""
+"""FastAPI 应用：认证、策略、回测、日志、WebSocket。"""
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr
 
+from .auth import UserStore, current_user
 from .backtest import run_backtest
 from .config import get_settings
 from .data import load_local, slice_range
 from .engine import Engine
+from .logs import ring, setup_logging
+from .strategies import params_snapshot
 
-app = FastAPI(title="QuantLab", version="0.1.0")
+setup_logging()
+log = logging.getLogger("qlab.api")
+
+app = FastAPI(title="QuantLab", version="0.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 settings = get_settings()
@@ -24,8 +31,111 @@ PAIRS = [
     "BNB/USDT:USDT", "TRX/USDT:USDT", "AVAX/USDT:USDT", "NEAR/USDT:USDT", "UNI/USDT:USDT",
 ]
 engine = Engine(settings, PAIRS)
+app.state.users = UserStore(settings.db_path.parent / "users.sqlite3", secret="qlab-dev-secret-change-me")
 
 
+# ---------- 认证 ----------
+class Credentials(BaseModel):
+    email: EmailStr
+    password: str
+
+
+@app.post("/api/auth/register")
+def register(body: Credentials) -> dict:
+    try:
+        user = app.state.users.register(body.email, body.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    token = app.state.users.login(body.email, body.password)
+    log.info("新用户注册 %s", user["email"])
+    return {"token": token, "user": user}
+
+
+@app.post("/api/auth/login")
+def login(body: Credentials) -> dict:
+    try:
+        token = app.state.users.login(body.email, body.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    log.info("用户登录 %s", body.email)
+    return {"token": token, "user": {"email": body.email.lower()}}
+
+
+@app.get("/api/auth/me")
+def me(user: str = Depends(current_user)) -> dict:
+    return {"email": user}
+
+
+# ---------- 通用 ----------
+@app.get("/api/health")
+def health() -> dict:
+    return {"ok": True, "mode": settings.mode}
+
+
+@app.get("/api/status")
+def status(user: str = Depends(current_user)) -> dict:
+    return engine.snapshot()
+
+
+@app.post("/api/engine/start")
+async def start_engine(user: str = Depends(current_user)) -> dict:
+    await engine.start()
+    log.info("引擎启动，操作人 %s", user)
+    return {"running": True}
+
+
+@app.post("/api/engine/stop")
+async def stop_engine(user: str = Depends(current_user)) -> dict:
+    await engine.stop()
+    log.info("引擎停止，操作人 %s", user)
+    return {"running": False}
+
+
+@app.get("/api/trades")
+def trades(limit: int = 200, user: str = Depends(current_user)) -> list[dict]:
+    return engine.store.trades(limit)
+
+
+@app.get("/api/signals")
+def signals(limit: int = 200, user: str = Depends(current_user)) -> list[dict]:
+    return engine.store.signals(limit)
+
+
+@app.get("/api/equity")
+def equity(limit: int = 2000, user: str = Depends(current_user)) -> list[dict]:
+    return engine.store.equity_curve(limit)
+
+
+# ---------- 策略 ----------
+@app.get("/api/strategies")
+def strategies(user: str = Depends(current_user)) -> dict:
+    return {"active": "hs_breakout", "items": list(params_snapshot(settings).values())}
+
+
+class ParamUpdate(BaseModel):
+    values: dict
+
+
+@app.put("/api/strategies/{sid}/params")
+def update_params(sid: str, body: ParamUpdate, user: str = Depends(current_user)) -> dict:
+    snapshot = params_snapshot(settings)
+    if sid not in snapshot:
+        raise HTTPException(status_code=404, detail="策略不存在")
+    for key, value in body.values.items():
+        if hasattr(settings, key):
+            setattr(settings, key, value)
+            setattr(engine.s, key, value)
+    log.info("策略参数更新 %s: %s（操作人 %s）", sid, body.values, user)
+    return params_snapshot(settings)[sid]
+
+
+# ---------- 日志 ----------
+@app.get("/api/logs")
+def logs(limit: int = 200, user: str = Depends(current_user)) -> list[dict]:
+    return list(ring.buffer)[-limit:]
+
+
+# ---------- 回测 ----------
 class BacktestRequest(BaseModel):
     pair: str = "BTC/USDT:USDT"
     start: str | None = None
@@ -34,45 +144,8 @@ class BacktestRequest(BaseModel):
     leverage: float | None = None
 
 
-@app.get("/api/health")
-def health() -> dict:
-    return {"ok": True, "mode": settings.mode}
-
-
-@app.get("/api/status")
-def status() -> dict:
-    return engine.snapshot()
-
-
-@app.post("/api/engine/start")
-async def start_engine() -> dict:
-    await engine.start()
-    return {"running": True}
-
-
-@app.post("/api/engine/stop")
-async def stop_engine() -> dict:
-    await engine.stop()
-    return {"running": False}
-
-
-@app.get("/api/trades")
-def trades(limit: int = 200) -> list[dict]:
-    return engine.store.trades(limit)
-
-
-@app.get("/api/signals")
-def signals(limit: int = 200) -> list[dict]:
-    return engine.store.signals(limit)
-
-
-@app.get("/api/equity")
-def equity(limit: int = 2000) -> list[dict]:
-    return engine.store.equity_curve(limit)
-
-
 @app.post("/api/backtest")
-def backtest(req: BacktestRequest) -> dict:
+def backtest(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
     df = load_local(req.pair, settings.data_dir)
     if df is None:
         raise HTTPException(status_code=404, detail=f"本地没有 {req.pair} 的数据")
@@ -83,6 +156,8 @@ def backtest(req: BacktestRequest) -> dict:
         "margin_per_trade": req.margin_per_trade or settings.margin_per_trade,
         "leverage": req.leverage or settings.leverage,
     })
+    log.info("回测 %s %s~%s 保证金%s 杠杆%s（操作人 %s）",
+             req.pair, req.start, req.end, s.margin_per_trade, s.leverage, user)
     result = run_backtest(df, s)
     return {
         "summary": result.summary(),
@@ -95,15 +170,24 @@ def backtest(req: BacktestRequest) -> dict:
 @app.websocket("/ws")
 async def ws(socket: WebSocket) -> None:
     await socket.accept()
+    token = socket.query_params.get("token", "")
+    try:
+        app.state.users.verify(token)
+    except HTTPException:
+        await socket.close(code=4401)
+        return
     try:
         while True:
-            await socket.send_json({"type": "status", "data": engine.snapshot()})
+            await socket.send_json({
+                "type": "tick",
+                "status": engine.snapshot(),
+                "logs": list(ring.buffer)[-40:],
+            })
             await asyncio.sleep(3)
     except WebSocketDisconnect:
         return
 
 
-# 可选：直接把前端构建产物挂到根路径
 _dist = Path(__file__).resolve().parents[2] / "web" / "dist"
 if _dist.exists():
     app.mount("/", StaticFiles(directory=_dist, html=True), name="web")

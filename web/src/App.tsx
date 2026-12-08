@@ -1,156 +1,110 @@
 import { useEffect, useMemo, useState } from 'react'
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
-import { BacktestResp, Status, Trade, getStatus, getTrades, runBacktest, startEngine, stopEngine } from './api'
+import Auth from './Auth'
+import Backtest from './pages/Backtest'
+import Dashboard from './pages/Dashboard'
+import Logs from './pages/Logs'
+import Strategies from './pages/Strategies'
+import { LogLine, Status, Trade, api, auth, wsUrl } from './api'
 
-const PAIRS = ['BTC/USDT:USDT', 'ETH/USDT:USDT', 'SOL/USDT:USDT']
+type Tab = 'dashboard' | 'strategies' | 'logs' | 'backtest'
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'dashboard', label: '总览' },
+  { id: 'strategies', label: '策略' },
+  { id: 'logs', label: '日志' },
+  { id: 'backtest', label: '回测' },
+]
 
 export default function App() {
+  const [authed, setAuthed] = useState(Boolean(auth.token))
+  const [email, setEmail] = useState('')
+  const [tab, setTab] = useState<Tab>('dashboard')
   const [status, setStatus] = useState<Status | null>(null)
   const [trades, setTrades] = useState<Trade[]>([])
-  const [bt, setBt] = useState<BacktestResp | null>(null)
-  const [pair, setPair] = useState(PAIRS[0])
-  const [busy, setBusy] = useState(false)
+  const [live, setLive] = useState<LogLine[]>([])
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    const tick = async () => {
+    if (!authed) return
+    api.me().then((u) => setEmail(u.email)).catch(() => setAuthed(false))
+  }, [authed])
+
+  useEffect(() => {
+    if (!authed) return
+    let stop = false
+    const load = async () => {
       try {
-        setStatus(await getStatus())
-        setTrades(await getTrades())
+        const [s, t] = await Promise.all([api.status(), api.trades()])
+        if (!stop) { setStatus(s); setTrades(t); setError(null) }
       } catch (e) {
-        setError(String(e))
+        if (!stop) setError(String(e instanceof Error ? e.message : e))
       }
     }
-    tick()
-    const id = setInterval(tick, 5000)
-    return () => clearInterval(id)
-  }, [])
+    load()
+    const id = setInterval(load, 6000)
 
-  const stats = useMemo(() => {
-    const wins = trades.filter((t) => t.pnl > 0).length
-    const pnl = trades.reduce((a, t) => a + t.pnl, 0)
-    return { wins, pnl, total: trades.length }
-  }, [trades])
-
-  async function onBacktest() {
-    setBusy(true)
-    setError(null)
+    let ws: WebSocket | null = null
     try {
-      setBt(await runBacktest({ pair, start: '2025-01-01', end: '2026-12-06', margin_per_trade: 150, leverage: 5 }))
+      ws = new WebSocket(wsUrl())
+      ws.onmessage = (ev) => {
+        const data = JSON.parse(ev.data)
+        if (data.type === 'tick') {
+          setStatus(data.status)
+          setLive(data.logs ?? [])
+        }
+      }
+    } catch { /* ws 不可用时退回轮询 */ }
+
+    return () => { stop = true; clearInterval(id); ws?.close() }
+  }, [authed])
+
+  const title = useMemo(() => TABS.find((t) => t.id === tab)?.label ?? '', [tab])
+
+  if (!authed) return <Auth onDone={() => setAuthed(true)} />
+
+  async function toggleEngine() {
+    try {
+      await (status?.running ? api.stop() : api.start())
+      setStatus(await api.status())
     } catch (e) {
-      setError(String(e))
-    } finally {
-      setBusy(false)
+      setError(String(e instanceof Error ? e.message : e))
     }
   }
 
   return (
-    <div className="app">
-      <header>
-        <h1>QuantLab</h1>
-        <div className="pills">
-          <span className={status?.running ? 'pill on' : 'pill'}>{status?.running ? '运行中' : '已停止'}</span>
-          <span className="pill">{status?.mode ?? '-'}</span>
-          <span className="pill">权益 {status ? status.equity.toFixed(2) : '-'} U</span>
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="brand">QuantLab</div>
+        <nav>
+          {TABS.map((t) => (
+            <button key={t.id} className={tab === t.id ? 'nav on' : 'nav'} onClick={() => setTab(t.id)}>
+              {t.label}
+            </button>
+          ))}
+        </nav>
+        <div className="side-foot">
+          <div className="muted small">{email}</div>
+          <button className="ghost small" onClick={() => { auth.clear(); setAuthed(false) }}>退出</button>
         </div>
-        <div className="actions">
-          <button onClick={() => startEngine()}>启动引擎</button>
-          <button className="ghost" onClick={() => stopEngine()}>停止</button>
-        </div>
-      </header>
+      </aside>
 
-      {error && <div className="error">{error}</div>}
-
-      <section className="cards">
-        <div className="card">
-          <div className="label">持仓数</div>
-          <div className="value">{status?.open_positions.length ?? 0}</div>
-        </div>
-        <div className="card">
-          <div className="label">已平仓笔数</div>
-          <div className="value">{stats.total}</div>
-        </div>
-        <div className="card">
-          <div className="label">胜率</div>
-          <div className="value">{stats.total ? ((stats.wins / stats.total) * 100).toFixed(1) : '0.0'}%</div>
-        </div>
-        <div className="card">
-          <div className="label">累计盈亏</div>
-          <div className={stats.pnl >= 0 ? 'value up' : 'value down'}>{stats.pnl.toFixed(2)} U</div>
-        </div>
-      </section>
-
-      <section className="panel">
-        <div className="panel-head">
-          <h2>回测</h2>
-          <div className="row">
-            <select value={pair} onChange={(e) => setPair(e.target.value)}>
-              {PAIRS.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-            <button onClick={onBacktest} disabled={busy}>{busy ? '跑着…' : '跑 2025-2026'}</button>
+      <main className="main">
+        <header className="topbar">
+          <h1>{title}</h1>
+          <div className="pills">
+            <span className={status?.running ? 'pill on' : 'pill'}>{status?.running ? '引擎运行中' : '引擎已停止'}</span>
+            <span className="pill">{status?.mode ?? '-'}</span>
+            <span className="pill">权益 {status ? status.equity.toFixed(2) : '-'} U</span>
           </div>
-        </div>
-        {bt && (
-          <>
-            <div className="stats-row">
-              <span>笔数 {bt.summary.trades}</span>
-              <span>收益 {bt.summary.net_pct}%</span>
-              <span>回撤 {bt.summary.max_drawdown_pct}%</span>
-              <span>胜率 {bt.summary.win_rate}%</span>
-              <span>盈亏比 {bt.summary.profit_factor}</span>
-            </div>
-            <div className="chart">
-              <ResponsiveContainer width="100%" height={260}>
-                <AreaChart data={bt.equity}>
-                  <defs>
-                    <linearGradient id="eq" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#4ade80" stopOpacity={0.5} />
-                      <stop offset="100%" stopColor="#4ade80" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke="#1f2937" />
-                  <XAxis dataKey="date" hide />
-                  <YAxis domain={['auto', 'auto']} stroke="#6b7280" width={60} />
-                  <Tooltip contentStyle={{ background: '#0b1220', border: '1px solid #1f2937' }} />
-                  <Area type="monotone" dataKey="equity" stroke="#4ade80" fill="url(#eq)" dot={false} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          </>
-        )}
-      </section>
+          <button onClick={toggleEngine}>{status?.running ? '停止引擎' : '启动引擎'}</button>
+        </header>
 
-      <section className="panel">
-        <h2>最近成交</h2>
-        <table>
-          <thead>
-            <tr><th>交易对</th><th>方向</th><th>开仓价</th><th>平仓价</th><th>盈亏</th><th>原因</th></tr>
-          </thead>
-          <tbody>
-            {trades.map((t, i) => (
-              <tr key={i}>
-                <td>{t.pair}</td>
-                <td>{t.side}</td>
-                <td>{t.entry_price.toFixed(2)}</td>
-                <td>{t.exit_price.toFixed(2)}</td>
-                <td className={t.pnl >= 0 ? 'up' : 'down'}>{t.pnl.toFixed(2)}</td>
-                <td>{t.reason}</td>
-              </tr>
-            ))}
-            {!trades.length && <tr><td colSpan={6} className="empty">还没有成交</td></tr>}
-          </tbody>
-        </table>
-      </section>
+        {error && <div className="error">{error}</div>}
+        {tab === 'dashboard' && <Dashboard status={status} trades={trades} />}
+        {tab === 'strategies' && <Strategies />}
+        {tab === 'logs' && <Logs live={live} />}
+        {tab === 'backtest' && <Backtest />}
+      </main>
     </div>
   )
 }

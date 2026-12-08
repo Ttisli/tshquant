@@ -19,6 +19,29 @@ export type Trade = {
   exit_ts: number
 }
 
+export type LogLine = { ts: string; level: string; logger: string; message: string }
+
+export type Param = {
+  key: string
+  label: string
+  type: string
+  value: number | boolean | string
+  min?: number
+  max?: number
+  step?: number
+  options: string[]
+}
+
+export type Strategy = {
+  id: string
+  name: string
+  summary: string
+  timeframe: string
+  side: string
+  tags: string[]
+  params: Param[]
+}
+
 export type BacktestResp = {
   summary: {
     trades: number
@@ -29,38 +52,64 @@ export type BacktestResp = {
     profit_factor: number
   }
   equity: { date: string; equity: number }[]
+  trades: Record<string, unknown>[]
 }
 
-const base = ''
+const TOKEN_KEY = 'qlab_token'
 
-export async function getStatus(): Promise<Status> {
-  return (await fetch(`${base}/api/status`)).json()
+export const auth = {
+  get token() {
+    return localStorage.getItem(TOKEN_KEY) || ''
+  },
+  set token(v: string) {
+    if (v) localStorage.setItem(TOKEN_KEY, v)
+    else localStorage.removeItem(TOKEN_KEY)
+  },
+  clear() {
+    localStorage.removeItem(TOKEN_KEY)
+  },
 }
 
-export async function getTrades(): Promise<Trade[]> {
-  return (await fetch(`${base}/api/trades?limit=50`)).json()
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init.headers as any) }
+  if (auth.token) headers.Authorization = `Bearer ${auth.token}`
+  const res = await fetch(path, { ...init, headers })
+  if (res.status === 401) {
+    auth.clear()
+    throw new Error('登录已失效，请重新登录')
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(body.detail || `请求失败 ${res.status}`)
+  }
+  return res.json() as Promise<T>
 }
 
-export async function startEngine(): Promise<void> {
-  await fetch(`${base}/api/engine/start`, { method: 'POST' })
+export const api = {
+  register: (email: string, password: string) =>
+    request<{ token: string; user: { email: string } }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  login: (email: string, password: string) =>
+    request<{ token: string; user: { email: string } }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  me: () => request<{ email: string }>('/api/auth/me'),
+  status: () => request<Status>('/api/status'),
+  trades: () => request<Trade[]>('/api/trades?limit=60'),
+  logs: () => request<LogLine[]>('/api/logs?limit=300'),
+  strategies: () => request<{ active: string; items: Strategy[] }>('/api/strategies'),
+  saveParams: (id: string, values: Record<string, unknown>) =>
+    request<Strategy>(`/api/strategies/${id}/params`, { method: 'PUT', body: JSON.stringify({ values }) }),
+  start: () => request('/api/engine/start', { method: 'POST' }),
+  stop: () => request('/api/engine/stop', { method: 'POST' }),
+  backtest: (body: { pair: string; start?: string; end?: string; margin_per_trade?: number; leverage?: number }) =>
+    request<BacktestResp>('/api/backtest', { method: 'POST', body: JSON.stringify(body) }),
 }
 
-export async function stopEngine(): Promise<void> {
-  await fetch(`${base}/api/engine/stop`, { method: 'POST' })
-}
-
-export async function runBacktest(body: {
-  pair: string
-  start?: string
-  end?: string
-  margin_per_trade?: number
-  leverage?: number
-}): Promise<BacktestResp> {
-  const res = await fetch(`${base}/api/backtest`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!res.ok) throw new Error((await res.json()).detail ?? 'backtest failed')
-  return res.json()
+export function wsUrl(): string {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+  return `${proto}://${location.host}/ws?token=${encodeURIComponent(auth.token)}`
 }

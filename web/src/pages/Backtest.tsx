@@ -1,0 +1,73 @@
+import { useState } from 'react'
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { BacktestResp, api } from '../api'
+
+const PAIRS = ['BTC/USDT:USDT', 'ETH/USDT:USDT', 'SOL/USDT:USDT']
+
+export default function Backtest() {
+  const [pair, setPair] = useState(PAIRS[0])
+  const [margin, setMargin] = useState(150)
+  const [leverage, setLeverage] = useState(5)
+  const [bt, setBt] = useState<BacktestResp | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function run() {
+    setBusy(true)
+    setError(null)
+    try {
+      setBt(await api.backtest({ pair, start: '2025-01-01', end: '2026-12-06', margin_per_trade: margin, leverage }))
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <section className="panel">
+        <div className="panel-head">
+          <h2>回测</h2>
+          <div className="row">
+            <select value={pair} onChange={(e) => setPair(e.target.value)}>
+              {PAIRS.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+            <input className="num" type="number" value={margin} onChange={(e) => setMargin(Number(e.target.value))} title="每笔保证金" />
+            <input className="num" type="number" value={leverage} onChange={(e) => setLeverage(Number(e.target.value))} title="杠杆" />
+            <button onClick={run} disabled={busy}>{busy ? '跑着…' : '开始回测'}</button>
+          </div>
+        </div>
+        {error && <div className="error">{error}</div>}
+        {bt && (
+          <>
+            <div className="stats-row">
+              <span>笔数 <b>{bt.summary.trades}</b></span>
+              <span>收益 <b className={bt.summary.net_pct >= 0 ? 'up' : 'down'}>{bt.summary.net_pct}%</b></span>
+              <span>回撤 <b>{bt.summary.max_drawdown_pct}%</b></span>
+              <span>胜率 <b>{bt.summary.win_rate}%</b></span>
+              <span>盈亏比 <b>{Number.isFinite(bt.summary.profit_factor) ? bt.summary.profit_factor : '∞'}</b></span>
+            </div>
+            <div className="chart">
+              <ResponsiveContainer width="100%" height={280}>
+                <AreaChart data={bt.equity}>
+                  <defs>
+                    <linearGradient id="eq" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.45} />
+                      <stop offset="100%" stopColor="#38bdf8" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid stroke="#1e293b" />
+                  <XAxis dataKey="date" hide />
+                  <YAxis domain={['auto', 'auto']} stroke="#64748b" width={64} />
+                  <Tooltip contentStyle={{ background: '#020617', border: '1px solid #1e293b' }} />
+                  <Area type="monotone" dataKey="equity" stroke="#38bdf8" fill="url(#eq)" dot={false} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </>
+        )}
+      </section>
+    </>
+  )
+}

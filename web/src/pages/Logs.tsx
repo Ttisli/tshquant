@@ -1,0 +1,50 @@
+import { useEffect, useRef, useState } from 'react'
+import { LogLine, api } from '../api'
+
+export default function Logs({ live }: { live: LogLine[] }) {
+  const [lines, setLines] = useState<LogLine[]>([])
+  const [only, setOnly] = useState('')
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    api.logs().then(setLines).catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    if (live.length) {
+      setLines((prev) => [...prev, ...live].slice(-500))
+    }
+  }, [live])
+
+  useEffect(() => {
+    boxRef.current?.scrollTo({ top: boxRef.current.scrollHeight })
+  }, [lines])
+
+  const filtered = only ? lines.filter((l) => l.level === only) : lines
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2>运行日志</h2>
+        <div className="row">
+          <select value={only} onChange={(e) => setOnly(e.target.value)}>
+            <option value="">全部级别</option>
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+          </select>
+        </div>
+      </div>
+      <div className="logbox" ref={boxRef}>
+        {filtered.map((l, i) => (
+          <div className={`logline ${l.level.toLowerCase()}`} key={i}>
+            <span className="logts">{l.ts}</span>
+            <span className="loglevel">{l.level}</span>
+            <span className="logmsg">{l.message}</span>
+          </div>
+        ))}
+        {!filtered.length && <div className="empty">暂无日志</div>}
+      </div>
+    </section>
+  )
+}
