@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import subprocess
+import time
 import tempfile
 import zipfile
 from pathlib import Path
@@ -223,7 +224,10 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 "win_rate": round(float(st.get("winrate", 0)) * 100, 2),
                 "profit_factor": round(float(st.get("profit_factor") or 0), 3),
             },
-            "equity": curve,
+            "equity": _equity_from_trades(
+                [{"pnl": round(float(t.get("profit_abs") or 0), 2),
+                  "exit_ts": t.get("close_timestamp") or t.get("open_timestamp"),
+                  "entry_ts": t.get("open_timestamp")} for t in trades], wallet),
             "trades": [
                 {
                     "pair": t.get("pair"),
@@ -261,7 +265,7 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
                                     timerange=timerange, stake=stake, wallet=wallet,
                                     max_open=max_open, timeout=timeout, control=control))
     trades = [t for r in results for t in r["trades"]]
-    merged_curve = _merge_curves([r.get("equity") or [] for r in results], wallet)
+    merged_curve = _equity_from_trades(trades, wallet)
     by_pair: dict[str, dict] = {}
     for r in results:
         for pair, stat in (r.get("by_pair") or {}).items():
@@ -332,6 +336,105 @@ def _by_pair(trades: list[dict]) -> dict:
         agg["trades"] += 1
         agg["pnl"] = round(agg["pnl"] + float(t.get("pnl") or t.get("profit_abs") or 0), 2)
     return out
+
+
+def _equity_from_trades(trades: list[dict], wallet: float) -> list[dict]:
+    """用每笔已实现盈亏累计出净值曲线：起点本金，逐笔叠加。
+
+    比合并各批的 wallet 曲线更可靠——不会因为分批时间轴对不齐而出现假跌。
+    """
+    pts = [{"date": None, "equity": round(float(wallet), 2)}]
+    equity = float(wallet)
+    ordered = sorted(
+        [t for t in trades if t.get("exit_ts") or t.get("entry_ts")],
+        key=lambda t: int(t.get("exit_ts") or t.get("entry_ts") or 0))
+    first_ts = None
+    for t in ordered:
+        ts = int(t.get("exit_ts") or t.get("entry_ts") or 0)
+        equity += float(t.get("pnl") or 0)
+        date = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ts / 1000)) if ts else None
+        if first_ts is None:
+            first_ts = ts
+            pts[0]["date"] = date
+        pts.append({"date": date, "equity": round(equity, 2)})
+    return pts
+
+
+def _merge_curves(curves: list[list[dict]], wallet: float) -> list[dict]:
+    """把各批权益曲线合成一条：各批的"相对本金增量"按时间对齐后相加。
+
+    之前的写法只把同一时间戳上的点简单相加，某一批在那个时刻没有点就被漏掉，
+    曲线会在批次之间来回跳（掉到 0 再跳回来）。现在先按时间轴对齐、前向填充，
+    再相加，得到的是真正连续的净值曲线。
+    """
+    import pandas as pd
+
+    frames = []
+    for curve in curves:
+        if not curve:
+            continue
+        pairs_ = {}
+        for point in curve:
+            date = point.get("date")
+            if date is None:
+                continue
+            try:
+                ts = pd.Timestamp(date)
+            except Exception:
+                continue
+            pairs_[ts] = float(point.get("equity", wallet))
+        if not pairs_:
+            continue
+        s = pd.Series(pairs_).sort_index()
+        frames.append(s.rename(len(frames)))
+    if not frames:
+        return []
+
+    df = pd.concat(frames, axis=1).sort_index()
+    for col in df.columns:                     # 每批用自己的起点填充空洞，再前向填充
+        first_valid = df[col].first_valid_index()
+        df[col] = df[col].fillna(wallet if first_valid is None else df[col].loc[first_valid])
+        df[col] = df[col].ffill()
+
+    combined = wallet + (df - wallet).sum(axis=1)
+    out = [{"date": idx.isoformat(), "equity": round(float(v), 2)} for idx, v in combined.items()]
+
+    if len(out) > 4000:                        # 太长就抽稀，前端画图用
+        step = len(out) // 3000 + 1
+        out = out[::step] + [out[-1]]
+    return out
+
+
+def _by_pair(trades: list[dict]) -> dict:
+    out: dict[str, dict] = {}
+    for t in trades:
+        pair = t.get("pair") or "?"
+        agg = out.setdefault(pair, {"pair": pair, "trades": 0, "pnl": 0.0})
+        agg["trades"] += 1
+        agg["pnl"] = round(agg["pnl"] + float(t.get("pnl") or t.get("profit_abs") or 0), 2)
+    return out
+
+
+def _equity_from_trades(trades: list[dict], wallet: float) -> list[dict]:
+    """用每笔已实现盈亏累计出净值曲线：起点本金，逐笔叠加。
+
+    比合并各批的 wallet 曲线更可靠——不会因为分批时间轴对不齐而出现假跌。
+    """
+    pts = [{"date": None, "equity": round(float(wallet), 2)}]
+    equity = float(wallet)
+    ordered = sorted(
+        [t for t in trades if t.get("exit_ts") or t.get("entry_ts")],
+        key=lambda t: int(t.get("exit_ts") or t.get("entry_ts") or 0))
+    first_ts = None
+    for t in ordered:
+        ts = int(t.get("exit_ts") or t.get("entry_ts") or 0)
+        equity += float(t.get("pnl") or 0)
+        date = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ts / 1000)) if ts else None
+        if first_ts is None:
+            first_ts = ts
+            pts[0]["date"] = date
+        pts.append({"date": date, "equity": round(equity, 2)})
+    return pts
 
 
 def _merge_curves(curves: list[list[dict]], wallet: float) -> list[dict]:
