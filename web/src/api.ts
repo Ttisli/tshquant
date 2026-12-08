@@ -70,7 +70,7 @@ export const auth = {
   },
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init.headers as any) }
   if (auth.token) headers.Authorization = `Bearer ${auth.token}`
   const res = await fetch(path, { ...init, headers })
@@ -112,4 +112,28 @@ export const api = {
 export function wsUrl(): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   return `${proto}://${location.host}/ws?token=${encodeURIComponent(auth.token)}`
+}
+
+export type RuntimeConfig = Record<string, string | number | boolean>
+
+export const configApi = {
+  get: () => request<RuntimeConfig>('/api/config'),
+  save: (values: RuntimeConfig) => request<RuntimeConfig>('/api/config', { method: 'PUT', body: JSON.stringify(values) }),
+}
+
+export type Dataset = { name: string; path: string; rows: number; start: string; end: string; size_mb: number }
+
+export const dataApi = {
+  list: () => request<Dataset[]>('/api/datasets'),
+  download: (pair: string) =>
+    request<{ rows?: number; file?: string; error?: string }>(
+      `/api/datasets/download?pair=${encodeURIComponent(pair)}&start=2025-01-01&end=2026-12-07`,
+      { method: 'POST' },
+    ),
+}
+
+export type Bar = { t: string; o: number; h: number; l: number; c: number; v: number }
+export const marketApi = {
+  candles: (pair: string, limit: number) =>
+    request<{ pair: string; bars: Bar[] }>(`/api/candles?pair=${encodeURIComponent(pair)}&limit=${limit}`),
 }

@@ -1,18 +1,24 @@
 import { useEffect, useMemo, useState } from 'react'
 import Auth from './Auth'
 import Backtest from './pages/Backtest'
+import Data from './pages/Data'
+import Market from './pages/Market'
+import Settings from './pages/Settings'
 import Dashboard from './pages/Dashboard'
 import Logs from './pages/Logs'
 import Strategies from './pages/Strategies'
 import { LogLine, Status, Trade, api, auth, wsUrl } from './api'
 
-type Tab = 'dashboard' | 'strategies' | 'logs' | 'backtest'
+type Tab = 'dashboard' | 'strategies' | 'market' | 'data' | 'backtest' | 'logs' | 'settings'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'dashboard', label: '总览' },
   { id: 'strategies', label: '策略' },
-  { id: 'logs', label: '日志' },
+  { id: 'market', label: '行情' },
+  { id: 'data', label: '数据' },
   { id: 'backtest', label: '回测' },
+  { id: 'logs', label: '日志' },
+  { id: 'settings', label: '设置' },
 ]
 
 export default function App() {
@@ -103,7 +109,10 @@ export default function App() {
         {tab === 'dashboard' && <Dashboard status={status} trades={trades} />}
         {tab === 'strategies' && <Strategies />}
         {tab === 'logs' && <Logs live={live} />}
+        {tab === 'market' && <Market pairs={status?.pairs ?? ['BTC/USDT:USDT']} />}
+        {tab === 'data' && <Data />}
         {tab === 'backtest' && <Backtest />}
+        {tab === 'settings' && <Settings />}
       </main>
     </div>
   )

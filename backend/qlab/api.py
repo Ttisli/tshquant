@@ -16,6 +16,9 @@ from .config import get_settings
 from .data import load_local, slice_range
 from .engine import Engine
 from .logs import ring, setup_logging
+from .datasets import download as download_dataset
+from .datasets import scan as scan_datasets
+from .runtime_config import RuntimeConfig
 from .strategies import params_snapshot
 
 setup_logging()
@@ -33,6 +36,7 @@ PAIRS = [
 engine = Engine(settings, PAIRS)
 app.state.users = UserStore(settings.db_path.parent / "users.sqlite3", secret="qlab-dev-secret-change-me")
 app.state.users.ensure("admin", "123456789")   # 默认账号，可在“策略-账号”里改
+app.state.runtime = RuntimeConfig(settings.db_path.parent / "config.json", settings)
 
 
 # ---------- 认证 ----------
@@ -174,6 +178,57 @@ def backtest(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
                    for r in result.equity_curve.itertuples()],
         "trades": [t.to_dict() for t in result.trades[-200:]],
     }
+
+
+
+
+# ---------- 配置（桥 / 机器人） ----------
+@app.get("/api/config")
+def read_config(user: str = Depends(current_user)) -> dict:
+    return app.state.runtime.snapshot()
+
+
+@app.put("/api/config")
+def write_config(body: dict, user: str = Depends(current_user)) -> dict:
+    saved = app.state.runtime.update(body)
+    engine.apply_settings(settings)
+    log.info("运行配置更新 %s（操作人 %s）", list(saved.keys()), user)
+    return app.state.runtime.snapshot()
+
+
+# ---------- 行情 ----------
+@app.get("/api/candles")
+def candles(pair: str = "BTC/USDT:USDT", limit: int = 300, user: str = Depends(current_user)) -> dict:
+    df = load_local(pair, settings.data_dir)
+    if df is None:
+        raise HTTPException(status_code=404, detail="本地没有该交易对的数据")
+    tail = df.tail(limit)
+    return {
+        "pair": pair,
+        "bars": [{"t": d.strftime("%m-%d %H:%M"), "o": round(o, 6), "h": round(h, 6),
+                  "l": round(l, 6), "c": round(c, 6), "v": round(v, 2)}
+                 for d, o, h, l, c, v in zip(tail["date"], tail["open"], tail["high"],
+                                              tail["low"], tail["close"], tail["volume"])],
+    }
+
+
+# ---------- 本地K线数据集 ----------
+@app.get("/api/datasets")
+def datasets(user: str = Depends(current_user)) -> list[dict]:
+    return scan_datasets(settings.data_dir)
+
+
+@app.post("/api/datasets/download")
+def dataset_download(pair: str, start: str = "2025-01-01", end: str = "2026-12-07",
+                     user: str = Depends(current_user)) -> dict:
+    import pandas as pd
+
+    s_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
+    e_ms = int(pd.Timestamp(end, tz="UTC").timestamp() * 1000)
+    log.info("开始下载 %s %s~%s（操作人 %s）", pair, start, end, user)
+    result = download_dataset(pair, settings.data_dir, s_ms, e_ms, proxy=settings.okx_proxy)
+    log.info("下载完成 %s", result)
+    return result
 
 
 @app.websocket("/ws")

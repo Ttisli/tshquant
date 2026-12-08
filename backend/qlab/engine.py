@@ -43,6 +43,14 @@ class Engine:
             except asyncio.CancelledError:
                 pass
 
+    def apply_settings(self, settings: Settings) -> None:
+        """热更新：配置改了就换引擎里的参数，并按需重建 broker。"""
+        old_mode = self.s.mode
+        self.s = settings
+        if old_mode != settings.mode:
+            self.broker = PaperBroker(settings) if settings.mode == "paper" else OkxClient(settings)
+        self.state.mode = settings.mode
+
     def snapshot(self) -> dict:
         return {
             "running": self.state.running,
