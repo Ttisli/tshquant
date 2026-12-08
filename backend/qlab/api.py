@@ -5,13 +5,15 @@ import asyncio
 import logging
 import os
 import subprocess
+import threading
 import time
+import uuid
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .auth import UserStore, current_user
 from .backtest import run_backtest
@@ -360,23 +362,84 @@ def datasets(user: str = Depends(current_user)) -> list[dict]:
     return scan_datasets(settings.data_dir)
 
 
-@app.post("/api/datasets/download")
-def dataset_download(pair: str, start: str = "2025-01-01", end: str = "2026-12-07",
-                     user: str = Depends(current_user)) -> dict:
+class DownloadRequest(BaseModel):
+    pairs: list[str] = Field(default_factory=list)
+    start: str = "2025-01-01"
+    end: str = "2026-12-31"
+    bar: str = "5m"
+
+
+DL_JOBS: dict[str, dict] = {}
+DL_LOCK = threading.Lock()
+
+
+def _run_download(job_id: str, req: DownloadRequest, user: str) -> None:
     import pandas as pd
 
-    s_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
-    e_ms = int(pd.Timestamp(end, tz="UTC").timestamp() * 1000)
-    log.info("开始下载 %s %s~%s（操作人 %s）", pair, start, end, user)
-    result = download_dataset(pair, settings.data_dir, s_ms, e_ms, proxy=settings.okx_proxy)
-    log.info("下载完成 %s", result)
-    return result
+    job = DL_JOBS[job_id]
+    job["status"] = "running"
+    s_ms = int(pd.Timestamp(req.start, tz="UTC").timestamp() * 1000)
+    e_ms = int(pd.Timestamp(req.end, tz="UTC").timestamp() * 1000)
+    try:
+        for i, pair in enumerate(req.pairs, 1):
+            job.update({"done_pairs": i - 1, "current": pair,
+                        "progress": f"{i}/{len(req.pairs)} {pair}"})
+            log.info("补数据 %s %s~%s（%s/%s）", pair, req.start, req.end, i, len(req.pairs))
+
+            def cb(n: int, _p=pair) -> None:
+                job["current_rows"] = n
+
+            job["current_rows"] = 0
+            try:
+                res = download_dataset(pair, settings.data_dir, s_ms, e_ms, bar=req.bar,
+                                       proxy=settings.okx_proxy, progress=cb)
+            except Exception as exc:  # noqa: BLE001
+                res = {"pair": pair, "error": str(exc)[:200], "added": 0, "rows": 0}
+                log.warning("补数据失败 %s：%s", pair, exc)
+            job["results"].append(res)
+            job["added"] = int(sum(r.get("added") or 0 for r in job["results"]))
+            job.update({"done_pairs": i, "current": None, "current_rows": 0})
+        job.update({"status": "done", "finished": time.time(), "progress": ""})
+        log.info("补数据任务 %s 完成，共新增 %s 根", job_id, job["added"])
+    except Exception as exc:  # noqa: BLE001
+        job.update({"status": "error", "error": str(exc)[:300], "finished": time.time()})
+        log.exception("补数据任务 %s 失败", job_id)
+
+
+@app.post("/api/datasets/download")
+def dataset_download(req: DownloadRequest, user: str = Depends(current_user)) -> dict:
+    if not req.pairs:
+        raise HTTPException(status_code=400, detail="至少选一个币种")
+    if not DL_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="已有补数据任务在跑，等它结束")
+    try:
+        job_id = uuid.uuid4().hex[:12]
+        DL_JOBS[job_id] = {"id": job_id, "status": "queued", "owner": user,
+                           "request": req.model_dump(), "results": [], "added": 0,
+                           "total_pairs": len(req.pairs), "done_pairs": 0,
+                           "created": time.time(), "progress": ""}
+        threading.Thread(target=_run_download, args=(job_id, req, user), daemon=True).start()
+        return {"job_id": job_id, "status": "queued", "total_pairs": len(req.pairs)}
+    finally:
+        DL_LOCK.release()
+
+
+@app.get("/api/datasets/jobs")
+def dataset_jobs(user: str = Depends(current_user), limit: int = 10) -> list[dict]:
+    items = sorted(DL_JOBS.values(), key=lambda j: j["created"], reverse=True)
+    return [{k: v for k, v in j.items() if k != "results"} | {"result_count": len(j["results"])}
+            for j in items[:limit]]
+
+
+@app.get("/api/datasets/jobs/{job_id}")
+def dataset_job(job_id: str, user: str = Depends(current_user)) -> dict:
+    job = DL_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return job
 
 
 # ---------- 异步回测任务（切页面/刷新都不丢） ----------
-import threading
-import uuid
-
 JOBS: dict[str, dict] = {}
 JOB_LOCK = threading.Lock()
 

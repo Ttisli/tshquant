@@ -100,7 +100,8 @@ docker compose up --build     # http://127.0.0.1:8000 同时提供 API 和前端
 | GET | `/api/candles?source=live\|local` | K 线数据，live 直连 OKX（默认），local 读本地 |
 | GET | `/api/pairs` | 本地可回测的币种（区分永续/现货） |
 | GET | `/api/datasets` | 本地数据集清单（根数、起止、大小） |
-| POST | `/api/datasets/download` | 从 OKX 拉取历史 K 线并落盘 |
+| POST | `/api/datasets/download` | 增量补 K 线：`{pairs,start,end,bar}`，只抓缺口并合并去重，绝不覆盖已有数据 |
+| GET | `/api/datasets/jobs[/{id}]` | 补数据后台任务进度（多币种逐币推进） |
 | GET | `/api/health` | 存活探针（无需登录） |
 | GET | `/api/status` | 运行状态、权益、持仓、最近错误 |
 | POST | `/api/engine/start` `/api/engine/stop` | 启停引擎 |

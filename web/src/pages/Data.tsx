@@ -1,65 +1,179 @@
-import { useEffect, useState } from 'react'
-import { request } from '../api'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { api, dataApi, type Dataset, type DownloadJob } from '../api'
 
-type Dataset = { name: string; path: string; rows: number; start: string; end: string; size_mb: number }
+const JOB_KEY = 'qlab_data_job'
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10)
+}
 
 export default function Data() {
   const [items, setItems] = useState<Dataset[]>([])
-  const [pair, setPair] = useState('BTC/USDT:USDT')
+  const [pairs, setPairs] = useState<string[]>([])
+  const [picked, setPicked] = useState<string[]>([])
+  const [extra, setExtra] = useState('')
+  const [start, setStart] = useState('2025-01-01')
+  const [end, setEnd] = useState(today())
+  const [bar, setBar] = useState('5m')
+  const [job, setJob] = useState<DownloadJob | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const timer = useRef<number | null>(null)
 
-  const load = () => request<Dataset[]>('/api/datasets').then(setItems).catch(() => undefined)
+  const load = () => dataApi.list().then(setItems).catch(() => undefined)
 
-  useEffect(() => { load() }, [])
+  useEffect(() => {
+    load()
+    api.pairs().then((r) => {
+      const list = r.swap.length ? r.swap : r.default
+      setPairs(list)
+      setPicked(list)
+    }).catch(() => undefined)
+    const saved = localStorage.getItem(JOB_KEY)
+    if (saved) dataApi.job(saved).then(setJob).catch(() => localStorage.removeItem(JOB_KEY))
+    return () => { if (timer.current) window.clearInterval(timer.current) }
+  }, [])
 
-  async function download() {
+  // 任务轮询：切页面、刷新都能接着看
+  useEffect(() => {
+    if (!job || job.status === 'done' || job.status === 'error') {
+      if (timer.current) { window.clearInterval(timer.current); timer.current = null }
+      return
+    }
+    if (timer.current) return
+    timer.current = window.setInterval(() => {
+      dataApi.job(job.id).then((j) => {
+        setJob(j)
+        if (j.status === 'done') { load(); setBusy(false) }
+        if (j.status === 'error') setBusy(false)
+      }).catch(() => undefined)
+    }, 1500)
+  }, [job])
+
+  const toggle = (p: string) =>
+    setPicked((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]))
+
+  const allPairs = useMemo(() => {
+    const set = new Set([...pairs, ...picked])
+    return Array.from(set).sort()
+  }, [pairs, picked])
+
+  async function submit() {
+    const manual = extra.split(/[\s,，]+/).map((s) => s.trim()).filter(Boolean)
+    const list = Array.from(new Set([...picked, ...manual]))
+    if (!list.length) { setMsg('先选要补的币种'); return }
     setBusy(true)
     setMsg(null)
     try {
-      const r = await request<{ rows: number; file?: string; error?: string }>(
-        `/api/datasets/download?pair=${encodeURIComponent(pair)}&start=2025-01-01&end=2026-12-07`,
-        { method: 'POST' },
-      )
-      setMsg(r.error ? `失败：${r.error}` : `已下载 ${r.rows} 根 -> ${r.file}`)
-      load()
+      const r = await dataApi.download({ pairs: list, start, end, bar })
+      localStorage.setItem(JOB_KEY, r.job_id)
+      const j = await dataApi.job(r.job_id)
+      setJob(j)
     } catch (e) {
       setMsg(String(e instanceof Error ? e.message : e))
-    } finally {
       setBusy(false)
     }
   }
 
   const total = items.reduce((a, d) => a + d.rows, 0)
+  const results = job?.results ?? []
 
   return (
     <>
       <section className="panel">
         <div className="panel-head">
-          <h2>本地K线 · {items.length} 个数据集 / {total.toLocaleString()} 根</h2>
-          <div className="row">
-            <select value={pair} onChange={(e) => setPair(e.target.value)}>
-              {['BTC/USDT:USDT', 'ETH/USDT:USDT', 'SOL/USDT:USDT', 'XRP/USDT:USDT', 'DOGE/USDT:USDT'].map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-            <button onClick={download} disabled={busy}>{busy ? '下载中…' : '从 OKX 补数据'}</button>
-          </div>
+          <h2>补 K 线 · 只补缺口，不覆盖原有数据</h2>
+          <div className="jq-hint">{job?.status === 'running' ? '运行中' : ''}</div>
         </div>
+
+        <div className="jq-params">
+          <label>区间
+            <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+            <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
+          </label>
+          <label>周期
+            <select value={bar} onChange={(e) => setBar(e.target.value)}>
+              {['5m', '15m', '30m', '1h', '4h', '1d'].map((b) => <option key={b} value={b}>{b}</option>)}
+            </select>
+          </label>
+          <label>追加交易对
+            <input value={extra} onChange={(e) => setExtra(e.target.value)}
+              placeholder="如 ATOM/USDT:USDT，逗号分隔" style={{ width: 220 }} />
+          </label>
+          <button className="jqbtn primary" onClick={submit} disabled={busy}>
+            {busy ? '下载中…' : '开始补数据'}
+          </button>
+          <span className="jq-hint">已选 {picked.length} 个</span>
+          <button className="jqbtn" onClick={() => setPicked(pairs)}>全选</button>
+          <button className="jqbtn" onClick={() => setPicked([])}>全不选</button>
+        </div>
+
+        <div className="pairgrid">
+          {allPairs.map((p) => (
+            <label className="pairitem" key={p}>
+              <input type="checkbox" checked={picked.includes(p)} onChange={() => toggle(p)} />
+              {p}
+            </label>
+          ))}
+          {!allPairs.length && <span className="empty">还没有本地交易对，可在上方手动输入</span>}
+        </div>
+
         {msg && <div className="toast">{msg}</div>}
-        <table>
-          <thead><tr><th>文件</th><th>根数</th><th>起</th><th>止</th><th>大小</th></tr></thead>
+        {job?.error && <div className="error">{job.error}</div>}
+        {job && job.status !== 'error' && (
+          <div className="jq-status" style={{ borderTop: '1px solid var(--border)', marginTop: 12 }}>
+            <span>任务 {job.id}</span>
+            <span className="jq-sep">|</span>
+            <span>{job.status === 'done' ? '已完成' : job.progress || '排队中'}</span>
+            <span className="jq-sep">|</span>
+            <span>进度 {job.done_pairs}/{job.total_pairs}</span>
+            <span className="jq-sep">|</span>
+            <span>新增 K 线 {job.added.toLocaleString()} 根</span>
+            {job.current && <><span className="jq-sep">|</span><span>{job.current} 已抓 {job.current_rows?.toLocaleString() ?? 0}</span></>}
+          </div>
+        )}
+
+        {results.length > 0 && (
+          <table className="jq-table">
+            <thead>
+              <tr><th>币种</th><th>新增</th><th>合并后</th><th>区间</th><th>文件</th></tr>
+            </thead>
+            <tbody>
+              {results.map((r) => (
+                <tr key={r.pair}>
+                  <td>{r.pair}</td>
+                  <td className={r.added ? 'num-pos' : ''}>{(r.added ?? 0).toLocaleString()}</td>
+                  <td>{(r.rows ?? 0).toLocaleString()}</td>
+                  <td>{r.start ?? '-'} ~ {r.end ?? '-'}</td>
+                  <td title={r.file}>{r.error ? `失败：${r.error}` : r.skipped ? r.note : (r.file ?? '').split('/').slice(-2).join('/')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2>本地K线 · {items.length} 个数据集 / {total.toLocaleString()} 根</h2>
+          <button className="jqbtn" onClick={load}>刷新</button>
+        </div>
+        <table className="jq-table">
+          <thead>
+            <tr><th>文件</th><th>目录</th><th>根数</th><th>起</th><th>止</th><th>大小</th></tr>
+          </thead>
           <tbody>
             {items.map((d) => (
               <tr key={d.path}>
                 <td>{d.name}</td>
+                <td>{d.dir}</td>
                 <td>{d.rows.toLocaleString()}</td>
                 <td>{d.start}</td>
                 <td>{d.end}</td>
                 <td>{d.size_mb} MB</td>
               </tr>
             ))}
-            {!items.length && <tr><td colSpan={5} className="empty">data/ 目录里还没有数据</td></tr>}
+            {!items.length && <tr><td colSpan={6} className="empty">data/ 目录里还没有数据</td></tr>}
           </tbody>
         </table>
       </section>

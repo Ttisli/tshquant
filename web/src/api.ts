@@ -154,15 +154,46 @@ export const configApi = {
   save: (values: RuntimeConfig) => request<RuntimeConfig>('/api/config', { method: 'PUT', body: JSON.stringify(values) }),
 }
 
-export type Dataset = { name: string; path: string; rows: number; start: string; end: string; size_mb: number }
+export type Dataset = { name: string; path: string; dir: string; rows: number; start: string; end: string; size_mb: number }
+
+export type DownloadResult = {
+  pair: string
+  bar?: string
+  file?: string
+  added?: number
+  rows?: number
+  start?: string
+  end?: string
+  requested?: string[]
+  gaps?: string[][]
+  rebuilt?: string[]
+  skipped?: boolean
+  note?: string
+  error?: string
+}
+
+export type DownloadJob = {
+  id: string
+  status: 'queued' | 'running' | 'done' | 'error'
+  total_pairs: number
+  done_pairs: number
+  current: string | null
+  current_rows: number
+  added: number
+  progress: string
+  error?: string
+  request?: { pairs: string[]; start: string; end: string; bar: string }
+  results: DownloadResult[]
+}
 
 export const dataApi = {
   list: () => request<Dataset[]>('/api/datasets'),
-  download: (pair: string) =>
-    request<{ rows?: number; file?: string; error?: string }>(
-      `/api/datasets/download?pair=${encodeURIComponent(pair)}&start=2025-01-01&end=2026-12-07`,
-      { method: 'POST' },
-    ),
+  download: (body: { pairs: string[]; start: string; end: string; bar: string }) =>
+    request<{ job_id: string; status: string; total_pairs: number }>('/api/datasets/download', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  job: (id: string) => request<DownloadJob>(`/api/datasets/jobs/${id}`),
 }
 
 export type Bar = { t: string; o: number; h: number; l: number; c: number; v: number }
