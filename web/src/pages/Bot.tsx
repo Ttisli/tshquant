@@ -14,8 +14,6 @@ export default function Bot() {
   const [dryRun, setDryRun] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [logPageData, setLogPageData] = useState<{ lines: string[]; total: number; page: number; pages: number } | null>(null)
-  const [logPageNo, setLogPageNo] = useState(0)
   const [evPageData, setEvPageData] = useState<{ items: import('../api').BotEvent[]; total: number; page: number; pages: number } | null>(null)
   const [evPageNo, setEvPageNo] = useState(0)
   const timer = useRef<number | null>(null)
@@ -53,10 +51,6 @@ export default function Bot() {
     timer.current = window.setInterval(tick, 5000)
     return () => { if (timer.current) window.clearInterval(timer.current) }
   }, [])
-
-  useEffect(() => {
-    botApi.logPage(logPageNo).then(setLogPageData).catch(() => undefined)
-  }, [logPageNo, snap?.log?.length])
 
   useEffect(() => {
     botApi.eventsPage(evPageNo).then(setEvPageData).catch(() => undefined)
@@ -291,21 +285,8 @@ export default function Bot() {
       </section>
 
       <section className="panel">
-        <div className="panel-head">
-          <h2>机器人日志</h2>
-          <span className="jq-hint">
-            共 {(logPageData?.total ?? 0).toLocaleString()} 行 · 第 {(logPageData?.page ?? 0) + 1}/{logPageData?.pages ?? 1} 页
-          </span>
-        </div>
-        <pre className="jq-log">{((logPageData?.lines ?? snap?.log ?? []).join('\n')) || '（暂无日志）'}</pre>
-        <div className="jq-params" style={{ marginTop: 10 }}>
-          <button className="jqbtn" onClick={() => setLogPageNo(0)} disabled={(logPageData?.page ?? 0) === 0}>最新</button>
-          <button className="jqbtn" onClick={() => setLogPageNo((p) => Math.max(0, p - 1))}
-            disabled={(logPageData?.page ?? 0) === 0}>上一页</button>
-          <button className="jqbtn" onClick={() => setLogPageNo((p) => Math.min((logPageData?.pages ?? 1) - 1, p + 1))}
-            disabled={(logPageData?.page ?? 0) >= (logPageData?.pages ?? 1) - 1}>下一页</button>
-          <span className="jq-hint">page 0 是最新一页，往右翻是更早的日志</span>
-        </div>
+        <div className="panel-head"><h2>机器人日志（最近 200 行）</h2></div>
+        <pre className="jq-log">{(snap?.log ?? []).join('\n') || '（暂无日志）'}</pre>
       </section>
     </>
   )
