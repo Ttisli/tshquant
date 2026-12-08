@@ -1,21 +1,19 @@
 import { useEffect, useState } from 'react'
 import Auth from './Auth'
 import Bot from './pages/Bot'
-import Dashboard from './pages/Dashboard'
 import Data from './pages/Data'
 import Logs from './pages/Logs'
 import Market from './pages/Market'
 import Settings from './pages/Settings'
 import Strategies from './pages/Strategies'
 import Workbench from './pages/Workbench'
-import { BotSnapshot, LogLine, Status, Trade, api, auth, botApi, wsUrl } from './api'
+import { BotSnapshot, LogLine, Status, api, auth, botApi, wsUrl } from './api'
 
-type Tab = 'workbench' | 'bot' | 'dashboard' | 'market' | 'data' | 'strategies' | 'logs' | 'settings'
+type Tab = 'workbench' | 'bot' | 'market' | 'data' | 'strategies' | 'logs' | 'settings'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'workbench', label: '回测工作台' },
   { id: 'bot', label: '交易机器人' },
-  { id: 'dashboard', label: '实盘总览' },
   { id: 'market', label: '行情' },
   { id: 'data', label: '数据' },
   { id: 'strategies', label: '策略管理' },
@@ -28,7 +26,6 @@ export default function App() {
   const [email, setEmail] = useState('')
   const [tab, setTab] = useState<Tab>('workbench')
   const [status, setStatus] = useState<Status | null>(null)
-  const [trades, setTrades] = useState<Trade[]>([])
   const [live, setLive] = useState<LogLine[]>([])
   const [error, setError] = useState<string | null>(null)
   const [bot, setBot] = useState<BotSnapshot | null>(null)
@@ -43,8 +40,8 @@ export default function App() {
     let stop = false
     const load = async () => {
       try {
-        const [s, t] = await Promise.all([api.status(), api.trades()])
-        if (!stop) { setStatus(s); setTrades(t); setError(null) }
+        const s = await api.status()
+        if (!stop) { setStatus(s); setError(null) }
       } catch (e) {
         if (!stop) setError(String(e instanceof Error ? e.message : e))
       }
@@ -72,13 +69,6 @@ export default function App() {
 
   if (!authed) return <Auth onDone={() => setAuthed(true)} />
 
-  async function toggleEngine() {
-    try {
-      await (status?.running ? api.stop() : api.start())
-      setStatus(await api.status())
-    } catch (e) { setError(String(e instanceof Error ? e.message : e)) }
-  }
-
   return (
     <div>
       <header className="topbar">
@@ -95,14 +85,7 @@ export default function App() {
         <button className="jqbtn" style={{ marginRight: 8 }}
           onClick={async () => { await botApi.stop().catch(() => undefined); setTab('bot'); setBot(await botApi.status().catch(() => null)) }}
           disabled={!bot?.running} title="停止交易机器人（会撤掉未成交挂单）">停止机器人</button>
-        <span className="pill" style={{ background: '#22304a', color: '#8b9bb4', border: 0 }}
-          title="纸面引擎：仓库内置的简化策略，只在本地撮合记账，不碰 OKX">
-          纸面引擎{status?.running ? '运行中' : '已停'}
-        </span>
-        <button className="jqbtn" onClick={toggleEngine} style={{ marginRight: 10, fontSize: 11.5, padding: '4px 9px' }}
-          title="启动/停止纸面引擎（本地模拟，不向交易所下单）">
-          {status?.running ? '停止纸面' : '启动纸面'}
-        </button>
+
         <span style={{ color: '#c7d2e0', fontSize: 12.5 }}>{email}</span>
         <div className="avatar" onClick={() => { auth.clear(); setAuthed(false) }} title="退出登录">
           {(email || 'A')[0].toUpperCase()}
@@ -120,7 +103,6 @@ export default function App() {
       {tab === 'workbench' ? <Workbench /> : (
         <div className="page">
           {tab === 'bot' && <Bot />}
-        {tab === 'dashboard' && <Dashboard status={status} trades={trades} />}
           {tab === 'market' && <Market pairs={status?.pairs ?? ['BTC/USDT:USDT']} />}
           {tab === 'data' && <Data />}
           {tab === 'strategies' && <Strategies />}

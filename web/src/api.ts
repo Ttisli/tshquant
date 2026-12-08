@@ -103,12 +103,16 @@ export const api = {
     }),
   me: () => request<{ email: string }>('/api/auth/me'),
   status: () => request<Status>('/api/status'),
-  trades: () => request<Trade[]>('/api/trades?limit=60'),
   logs: () => request<LogLine[]>('/api/logs?limit=300'),
   strategies: () =>
-    request<{ active: string; items: Strategy[]; freqtrade: { private: FtStrategy[]; mine: FtStrategy[] } }>(
+    request<{ active: string | null; running: boolean; freqtrade: { private: FtStrategy[]; mine: FtStrategy[] } }>(
       '/api/strategies',
     ),
+  createStrategy: (name: string, scope: 'mine' | 'private') =>
+    request<{ ok: boolean; file: string; name: string; content: string }>('/api/strategies/new', {
+      method: 'POST',
+      body: JSON.stringify({ name, scope }),
+    }),
   strategySource: (scope: string, name: string) =>
     request<{ content: string; bytes: number; editable: boolean }>(
       `/api/strategies/${scope}/${encodeURIComponent(name)}/source`,
@@ -134,10 +138,6 @@ export const api = {
     if (!res.ok) throw new Error((await res.json()).detail ?? '上传失败')
     return res.json()
   },
-  saveParams: (id: string, values: Record<string, unknown>) =>
-    request<Strategy>(`/api/strategies/${id}/params`, { method: 'PUT', body: JSON.stringify({ values }) }),
-  start: () => request('/api/engine/start', { method: 'POST' }),
-  stop: () => request('/api/engine/stop', { method: 'POST' }),
   backtest: (body: Record<string, unknown>) =>
     request<BacktestResp>('/api/backtest', { method: 'POST', body: JSON.stringify(body) }),
 }

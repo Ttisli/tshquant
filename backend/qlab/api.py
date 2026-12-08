@@ -16,10 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .auth import UserStore, current_user
-from .backtest import run_backtest
 from .config import get_settings
-from .data import load_local, slice_range
-from .engine import Engine
+from .data import load_local
 from .logs import ring, setup_logging
 from .datasets import BAR_MS, download as download_dataset
 from .live import fetch_candles as live_candles
@@ -27,7 +25,6 @@ from . import ft_backend
 from .ft_live import BotManager, load_keys as ft_live_load_keys
 from .datasets import scan as scan_datasets
 from .runtime_config import RuntimeConfig
-from .strategies import params_snapshot
 
 setup_logging()
 log = logging.getLogger("qlab.api")
@@ -41,7 +38,6 @@ PAIRS = [
     "ADA/USDT:USDT", "LTC/USDT:USDT", "LINK/USDT:USDT", "SUI/USDT:USDT", "PEPE/USDT:USDT",
     "BNB/USDT:USDT", "TRX/USDT:USDT", "AVAX/USDT:USDT", "NEAR/USDT:USDT", "UNI/USDT:USDT",
 ]
-engine = Engine(settings, PAIRS)
 app.state.users = UserStore(settings.db_path.parent / "users.sqlite3", secret="qlab-dev-secret-change-me")
 app.state.users.ensure("admin", "123456789")   # 默认账号，可在“策略-账号”里改
 app.state.runtime = RuntimeConfig(settings.db_path.parent / "config.json", settings)
@@ -116,36 +112,21 @@ def health() -> dict:
 
 @app.get("/api/status")
 def status(user: str = Depends(current_user)) -> dict:
-    return engine.snapshot()
-
-
-@app.post("/api/engine/start")
-async def start_engine(user: str = Depends(current_user)) -> dict:
-    await engine.start()
-    log.info("引擎启动，操作人 %s", user)
-    return {"running": True}
-
-
-@app.post("/api/engine/stop")
-async def stop_engine(user: str = Depends(current_user)) -> dict:
-    await engine.stop()
-    log.info("引擎停止，操作人 %s", user)
-    return {"running": False}
-
-
-@app.get("/api/trades")
-def trades(limit: int = 200, user: str = Depends(current_user)) -> list[dict]:
-    return engine.store.trades(limit)
-
-
-@app.get("/api/signals")
-def signals(limit: int = 200, user: str = Depends(current_user)) -> list[dict]:
-    return engine.store.signals(limit)
-
-
-@app.get("/api/equity")
-def equity(limit: int = 2000, user: str = Depends(current_user)) -> list[dict]:
-    return engine.store.equity_curve(limit)
+    """顶栏状态条：直接反映交易机器人（freqtrade 子进程）。"""
+    bot = app.state.bot
+    snap = bot.snapshot() if bot.running() else {}
+    info = snap.get("info") or {}
+    return {
+        "running": bot.running(),
+        "mode": info.get("mode") or ("okx_demo" if not settings.okx_demo else "okx_demo"),
+        "strategy": info.get("strategy"),
+        "equity": (snap.get("balance") or {}).get("balance"),
+        "available": (snap.get("balance") or {}).get("available"),
+        "open_positions": snap.get("open_trades") or [],
+        "pairs": info.get("pairs") or [],
+        "last_error": None,
+        "last_cycle_ts": int(time.time() * 1000),
+    }
 
 
 # ---------- 策略 ----------
@@ -153,7 +134,8 @@ def equity(limit: int = 2000, user: str = Depends(current_user)) -> list[dict]:
 def strategies(user: str = Depends(current_user)) -> dict:
     priv = ft_backend.list_strategies(PRIVATE_STRATEGY_DIR)
     mine = ft_backend.list_strategies(UPLOAD_DIR / user.replace("@", "_"))
-    return {"active": "hs_breakout", "items": list(params_snapshot(settings).values()),
+    return {"active": (app.state.bot.info or {}).get("strategy"),
+            "running": app.state.bot.running(),
             "freqtrade": {"private": priv, "mine": mine}}
 
 
@@ -167,6 +149,88 @@ def _strategy_path(scope: str, name: str, user: str) -> Path:
     if scope == "mine":
         return UPLOAD_DIR / user.replace("@", "_") / name
     raise HTTPException(status_code=400, detail="scope 只能是 private 或 mine")
+
+
+STRATEGY_TEMPLATE = """# 新建策略：改参数和信号条件即可，回测和实盘用的是同一份代码
+from pandas import DataFrame
+from freqtrade.strategy import IStrategy, IntParameter, DecimalParameter
+import talib.abstract as ta
+
+
+class {cls}(IStrategy):
+    INTERFACE_VERSION = 3
+    timeframe = "5m"
+    can_short = False
+
+    # 进出场参数（页面上会在策略里直接读取，改这里就等于改策略）
+    ema_fast = IntParameter(5, 60, default=20, space="buy")
+    ema_slow = IntParameter(50, 400, default=200, space="buy")
+
+    minimal_roi = {{"0": 0.04, "30": 0.02, "60": 0.01}}
+    stoploss = -0.05
+    trailing_stop = True
+    trailing_stop_positive = 0.03
+    trailing_stop_positive_offset = 0.04
+    trailing_only_offset_is_reached = True
+    process_only_new_candles = True
+    startup_candle_count = 200
+
+    def leverage(self, pair, current_time, current_rate, proposed_leverage,
+                 max_leverage, entry_tag, side, **kwargs) -> float:
+        return 5.0
+
+    def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe["ema_fast"] = ta.EMA(dataframe, timeperiod=self.ema_fast.value)
+        dataframe["ema_slow"] = ta.EMA(dataframe, timeperiod=self.ema_slow.value)
+        dataframe["rsi"] = ta.RSI(dataframe, timeperiod=14)
+        return dataframe
+
+    def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe.loc[
+            (dataframe["ema_fast"] > dataframe["ema_slow"])
+            & (dataframe["close"] > dataframe["ema_fast"])
+            & (dataframe["rsi"] < 70)
+            & (dataframe["volume"] > 0),
+            ["enter_long", "enter_tag"],
+        ] = (1, "ema_cross")
+        return dataframe
+
+    def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe.loc[
+            (dataframe["ema_fast"] < dataframe["ema_slow"]) & (dataframe["volume"] > 0),
+            ["exit_long", "exit_tag"],
+        ] = (1, "ema_down")
+        return dataframe
+"""
+
+
+class NewStrategyRequest(BaseModel):
+    name: str
+    scope: str = "mine"          # mine=我的策略；private=私有目录（仅 admin）
+    template: str = "ema"        # ema | blank
+
+
+@app.post("/api/strategies/new")
+def create_strategy(body: NewStrategyRequest, user: str = Depends(current_user)) -> dict:
+    """新建策略：生成一个能跑也能实盘的 freqtrade 策略骨架。"""
+    name = body.name.strip()
+    if not name.isidentifier() or len(name) > 48:
+        raise HTTPException(status_code=400, detail="策略名只能字母数字下划线，且不能以数字开头")
+    if body.scope == "private" and user != "admin":
+        raise HTTPException(status_code=403, detail="私有目录仅管理员可写")
+    dst_dir = PRIVATE_STRATEGY_DIR if body.scope == "private" else (UPLOAD_DIR / user.replace("@", "_"))
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    path = dst_dir / f"{name}.py"
+    if path.exists():
+        raise HTTPException(status_code=409, detail=f"{name}.py 已存在")
+    content = (STRATEGY_TEMPLATE.format(cls=name) if body.template == "ema"
+               else STRATEGY_TEMPLATE.format(cls=name)
+               .replace("# 新建策略：改参数和信号条件即可，回测和实盘用的是同一份代码",
+                        "# 空策略骨架：先写 populate_entry_trend / populate_exit_trend"))
+    path.write_text(content)
+    log.info("用户 %s 新建策略 %s（scope=%s）", user, name, body.scope)
+    return {"ok": True, "file": f"{name}.py", "name": name, "scope": body.scope,
+            "dir": str(dst_dir), "content": content}
 
 
 @app.get("/api/strategies/{scope}/{name}/source")
@@ -221,23 +285,6 @@ async def upload_strategy(file: UploadFile = File(...), user: str = Depends(curr
     return {"ok": True, "file": name, "dir": str(dst_dir), "bytes": len(raw)}
 
 
-class ParamUpdate(BaseModel):
-    values: dict
-
-
-@app.put("/api/strategies/{sid}/params")
-def update_params(sid: str, body: ParamUpdate, user: str = Depends(current_user)) -> dict:
-    snapshot = params_snapshot(settings)
-    if sid not in snapshot:
-        raise HTTPException(status_code=404, detail="策略不存在")
-    for key, value in body.values.items():
-        if hasattr(settings, key):
-            setattr(settings, key, value)
-            setattr(engine.s, key, value)
-    log.info("策略参数更新 %s: %s（操作人 %s）", sid, body.values, user)
-    return params_snapshot(settings)[sid]
-
-
 # ---------- 日志 ----------
 @app.get("/api/logs")
 def logs(limit: int = 200, user: str = Depends(current_user)) -> list[dict]:
@@ -246,7 +293,6 @@ def logs(limit: int = 200, user: str = Depends(current_user)) -> list[dict]:
 
 # ---------- 回测 ----------
 class BacktestRequest(BaseModel):
-    engine: str = "freqtrade"        # freqtrade | qlab
     strategy: str | None = None      # freqtrade 策略类名
     scope: str = "private"           # private | mine
     pair: str = "BTC/USDT:USDT"
@@ -262,27 +308,8 @@ class BacktestRequest(BaseModel):
 
 @app.post("/api/backtest")
 def backtest(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
-    if req.engine == "freqtrade":
-        return _freqtrade_backtest(req, user)
-    df = load_local(req.pair, settings.data_dir)
-    if df is None:
-        raise HTTPException(status_code=404, detail=f"本地没有 {req.pair} 的数据")
-    df = slice_range(df, req.start, req.end)
-    if len(df) < 500:
-        raise HTTPException(status_code=400, detail="数据不足，至少需要 500 根K线")
-    s = settings.model_copy(update={
-        "margin_per_trade": req.margin_per_trade or settings.margin_per_trade,
-        "leverage": req.leverage or settings.leverage,
-    })
-    log.info("回测 %s %s~%s 保证金%s 杠杆%s（操作人 %s）",
-             req.pair, req.start, req.end, s.margin_per_trade, s.leverage, user)
-    result = run_backtest(df, s)
-    return {
-        "summary": result.summary(),
-        "equity": [{"date": str(r.date), "equity": round(float(r.equity), 2)}
-                   for r in result.equity_curve.itertuples()],
-        "trades": [t.to_dict() for t in result.trades[-200:]],
-    }
+    """回测统一走 freqtrade，和机器人跑的是同一份策略代码。"""
+    return _freqtrade_backtest(req, user)
 
 
 
@@ -296,7 +323,6 @@ def read_config(user: str = Depends(current_user)) -> dict:
 @app.put("/api/config")
 def write_config(body: dict, user: str = Depends(current_user)) -> dict:
     saved = app.state.runtime.update(body)
-    engine.apply_settings(settings)
     log.info("运行配置更新 %s（操作人 %s）", list(saved.keys()), user)
     return app.state.runtime.snapshot()
 
@@ -520,24 +546,7 @@ def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
         return
     JOBS[job_id]["status"] = "running"
     try:
-        if req.engine == "freqtrade":
-            result = _freqtrade_backtest(req, user)
-        else:
-            df = load_local(req.pair, settings.data_dir)
-            if df is None:
-                raise RuntimeError("本地没有该交易对的数据")
-            df = slice_range(df, req.start, req.end)
-            s = settings.model_copy(update={"margin_per_trade": req.margin_per_trade or settings.margin_per_trade,
-                                            "leverage": req.leverage or settings.leverage,
-                                            "equity_usdt": req.wallet or settings.equity_usdt})
-            res = run_backtest(df, s)
-            result = {
-                "engine": "qlab",
-                "summary": res.summary(),
-                "equity": [{"date": str(r.date), "equity": round(float(r.equity), 2)}
-                           for r in res.equity_curve.itertuples()],
-                "trades": [t.to_dict() for t in res.trades[-200:]],
-            }
+        result = _freqtrade_backtest(req, user)
         JOBS[job_id].update({"status": "done", "result": result, "finished": time.time()})
         log.info("回测任务 %s 完成（%s 笔）", job_id, result["summary"]["trades"])
     except HTTPException as exc:
@@ -613,7 +622,7 @@ async def ws(socket: WebSocket) -> None:
         while True:
             await socket.send_json({
                 "type": "tick",
-                "status": engine.snapshot(),
+                "status": status(None),   # 顶栏状态条：机器人快照
                 "logs": list(ring.buffer)[-40:],
             })
             await asyncio.sleep(3)

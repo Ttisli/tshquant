@@ -3,19 +3,6 @@ import { request } from '../api'
 
 type Config = Record<string, string | number | boolean>
 
-const TRADING = [
-  ['mode', '运行模式（paper / okx_demo / okx_live）'],
-  ['equity_usdt', '本金 U'],
-  ['margin_per_trade', '每笔保证金 U'],
-  ['leverage', '杠杆'],
-  ['max_open_trades', '最大持仓数'],
-  ['stoploss', '止损比例'],
-  ['trailing_start', '移动止盈启动'],
-  ['trailing_gap', '移动止盈回撤'],
-  ['trend_ema', '趋势均线周期'],
-  ['poll_seconds', '轮询间隔秒'],
-] as const
-
 const BROKER = [
   ['okx_demo', 'OKX 模拟盘（true/false）'],
   ['okx_proxy', '代理地址'],
@@ -103,12 +90,8 @@ export default function Settings() {
       {msg && <div className="toast">{msg}</div>}
       <PasswordForm />
       <section className="panel">
-        <div className="panel-head"><h2>交易与机器人</h2><button onClick={save}>保存并生效</button></div>
-        {render(TRADING)}
-      </section>
-      <section className="panel">
         <div className="panel-head"><h2>桥接 / 交易所</h2><button onClick={save}>保存并生效</button></div>
-        <p className="muted">密钥保存后只回显后四位，留空或保持 ****** 表示不修改。</p>
+        <p className="muted">密钥保存后只回显后四位，留空或保持 ****** 表示不修改。每笔保证金、持仓数、策略参数都在「交易机器人」页和策略源码里改，这里只配交易所连接。</p>
         {render(BROKER)}
       </section>
     </>

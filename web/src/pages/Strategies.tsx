@@ -1,33 +1,38 @@
 import { useEffect, useState } from 'react'
-import { FtStrategy, Param, Strategy, api } from '../api'
+import { FtStrategy, api } from '../api'
 
 export default function Strategies() {
-  const [items, setItems] = useState<Strategy[]>([])
-  const [active, setActive] = useState('')
-  const [draft, setDraft] = useState<Record<string, Record<string, number>>>({})
+  const [active, setActive] = useState<string | null>(null)
+  const [running, setRunning] = useState(false)
+  const [newName, setNewName] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
   const [privateList, setPrivateList] = useState<FtStrategy[]>([])
   const [mineList, setMineList] = useState<FtStrategy[]>([])
 
   useEffect(() => {
+    reload()
+  }, [])
+
+  function reload() {
     api.strategies().then((res) => {
-      setItems(res.items)
       setPrivateList(res.freqtrade.private)
       setMineList(res.freqtrade.mine)
       setActive(res.active)
-      const d: Record<string, Record<string, number>> = {}
-      res.items.forEach((s) => {
-        d[s.id] = Object.fromEntries(s.params.map((p) => [p.key, Number(p.value)]))
-      })
-      setDraft(d)
-    })
-  }, [])
+      setRunning(res.running)
+    }).catch(() => undefined)
+  }
 
-  async function save(id: string) {
+  async function create() {
+    const name = newName.trim()
+    if (!name) { setMsg('先起个策略名'); return }
     try {
-      const updated = await api.saveParams(id, draft[id])
-      setItems(items.map((s) => (s.id === id ? updated : s)))
-      setMsg(`${updated.name} 参数已保存`)
+      const r = await api.createStrategy(name, 'mine')
+      setMsg(`已新建 ${r.file}，骨架代码可以直接改`)
+      setNewName('')
+      reload()
+      setEditing({ scope: 'mine', name: r.file })
+      setCode(r.content)
+      setDirty(false)
     } catch (e) {
       setMsg(String(e instanceof Error ? e.message : e))
     }
@@ -78,12 +83,17 @@ export default function Strategies() {
         <div className="panel-head">
           <div>
             <h2>我的 freqtrade 策略</h2>
-            <p className="muted">私有策略只在服务器本机保存，不进仓库、不公开；上传的策略只存在你自己的目录。</p>
+            <p className="muted">新建或上传的策略都存在你自己的目录，回测和实盘用的是同一份代码。私有策略只在服务器本机保存，不进仓库。</p>
           </div>
-          <label className="upload">
-            上传策略
-            <input type="file" accept=".py" onChange={(e) => e.target.files && upload(e.target.files[0])} />
-          </label>
+          <div className="row">
+            <input placeholder="新策略名，如 MY_EMA" value={newName}
+              onChange={(e) => setNewName(e.target.value)} style={{ width: 190 }} />
+            <button onClick={create}>新建策略</button>
+            <label className="upload">
+              上传策略
+              <input type="file" accept=".py" onChange={(e) => e.target.files && upload(e.target.files[0])} />
+            </label>
+          </div>
         </div>
         <table>
           <thead><tr><th>策略类</th><th>文件</th><th>周期</th><th>大小</th><th></th></tr></thead>
@@ -91,7 +101,8 @@ export default function Strategies() {
             {[...privateList.map((s) => ({ ...s, scope: '私有', key: 'private' })),
               ...mineList.map((s) => ({ ...s, scope: '上传', key: 'mine' }))].map((s) => (
               <tr key={s.key + s.file}>
-                <td>{s.class} <span className="pill">{s.scope}</span></td>
+                <td>{s.class} <span className="pill">{s.scope}</span>
+                  {s.class === active && <span className="pill on">{running ? '实盘运行中' : '已选择'}</span>}</td>
                 <td>{s.file}</td>
                 <td>{s.timeframe}</td>
                 <td>{s.bytes} B</td>
@@ -102,40 +113,6 @@ export default function Strategies() {
           </tbody>
         </table>
       </section>
-      {items.map((s) => (
-        <section className="panel" key={s.id}>
-          <div className="panel-head">
-            <div>
-              <h2>{s.name} {s.id === active && <span className="pill on">运行中</span>}</h2>
-              <p className="muted">{s.summary}</p>
-              <div className="tags">
-                <span className="pill">{s.timeframe}</span>
-                <span className="pill">{s.side}</span>
-                {s.tags.map((t) => <span className="pill" key={t}>{t}</span>)}
-              </div>
-            </div>
-            <button onClick={() => save(s.id)}>保存参数</button>
-          </div>
-          <div className="params">
-            {s.params.map((p: Param) => (
-              <label key={p.key} className="param">
-                <span>{p.label}</span>
-                <input
-                  type="number"
-                  value={draft[s.id]?.[p.key] ?? Number(p.value)}
-                  min={p.min ?? undefined}
-                  max={p.max ?? undefined}
-                  step={p.step ?? 'any'}
-                  onChange={(e) =>
-                    setDraft({ ...draft, [s.id]: { ...draft[s.id], [p.key]: Number(e.target.value) } })
-                  }
-                />
-              </label>
-            ))}
-          </div>
-        </section>
-      ))}
-
       {editing && (
         <section className="panel">
           <div className="panel-head">
