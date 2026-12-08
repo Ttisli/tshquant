@@ -94,8 +94,10 @@ export default function Backtest() {
               </select>
             ) : null}
             {engine === 'freqtrade' ? (
-              <input className="num" type="number" value={wallet} onChange={(e) => setWallet(Number(e.target.value))} title="回测本金" />
-              <input className="num" type="number" value={stake} onChange={(e) => setStake(Number(e.target.value))} title="每笔保证金" />
+              <>
+                <input className="num" type="number" value={wallet} onChange={(e) => setWallet(Number(e.target.value))} title="回测本金" />
+                <input className="num" type="number" value={stake} onChange={(e) => setStake(Number(e.target.value))} title="每笔保证金" />
+              </>
             ) : (
               <>
                 <input className="num" type="number" value={margin} onChange={(e) => setMargin(Number(e.target.value))} title="每笔保证金" />
