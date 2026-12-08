@@ -15,6 +15,8 @@ export default function Backtest() {
   const [bt, setBt] = useState<BacktestResp | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [status, setStatus] = useState<string>('idle')
+  const [jobId, setJobId] = useState<string>(() => localStorage.getItem('qlab_bt_job') || '')
 
   useEffect(() => {
     api.strategies().then((r) => {
@@ -24,6 +26,30 @@ export default function Backtest() {
     }).catch(() => undefined)
   }, [])
 
+  useEffect(() => {
+    if (!jobId) return
+    let stop = false
+    const poll = async () => {
+      try {
+        const job = await api.backtestJob(jobId)
+        if (stop) return
+        setStatus(job.status)
+        if (job.status === 'done') {
+          setBt(job.result)
+          localStorage.removeItem('qlab_bt_job')
+          setJobId('')
+        } else if (job.status === 'error') {
+          setError(job.error ?? '回测失败')
+          localStorage.removeItem('qlab_bt_job')
+          setJobId('')
+        }
+      } catch { /* 任务过期 */ }
+    }
+    poll()
+    const id = setInterval(poll, 3000)
+    return () => { stop = true; clearInterval(id) }
+  }, [jobId])
+
   async function run() {
     setBusy(true)
     setError(null)
@@ -31,7 +57,10 @@ export default function Backtest() {
       const body = engine === 'freqtrade'
         ? { engine, strategy, scope: 'private', pairs: [pair], start: '2025-01-01', end: '2026-12-06', stake }
         : { engine, pair, start: '2025-01-01', end: '2026-12-06', margin_per_trade: margin, leverage }
-      setBt(await api.backtest(body))
+      const job = await api.createBacktestJob(body)
+      setStatus('queued')
+      localStorage.setItem('qlab_bt_job', job.job_id)
+      setJobId(job.job_id)
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e))
     } finally {
@@ -65,10 +94,15 @@ export default function Backtest() {
                 <input className="num" type="number" value={leverage} onChange={(e) => setLeverage(Number(e.target.value))} title="杠杆" />
               </>
             )}
-            <button onClick={run} disabled={busy}>{busy ? '跑着…' : '开始回测'}</button>
+            <button onClick={run} disabled={busy || status === 'running' || status === 'queued'}>
+              {status === 'running' || status === 'queued' ? '后台回测中…' : '开始回测'}
+            </button>
           </div>
         </div>
         {error && <div className="error">{error}</div>}
+        {(status === 'queued' || status === 'running') && (
+          <div className="toast">回测在服务器后台跑，可以切到别的板块甚至刷新页面，回来看结果还在。</div>
+        )}
         {bt && (
           <>
             <div className="stats-row">

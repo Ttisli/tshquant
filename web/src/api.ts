@@ -106,6 +106,11 @@ export const api = {
     request<{ active: string; items: Strategy[]; freqtrade: { private: FtStrategy[]; mine: FtStrategy[] } }>(
       '/api/strategies',
     ),
+  changePassword: (old_password: string, new_password: string) =>
+    request('/api/auth/password', { method: 'POST', body: JSON.stringify({ old_password, new_password }) }),
+  createBacktestJob: (body: Record<string, unknown>) =>
+    request<{ job_id: string; status: string }>('/api/backtest/jobs', { method: 'POST', body: JSON.stringify(body) }),
+  backtestJob: (id: string) => request<Record<string, any>>(`/api/backtest/jobs/${id}`),
   uploadStrategy: async (file: File) => {
     const form = new FormData()
     form.append('file', file)

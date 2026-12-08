@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -81,6 +82,21 @@ def login(body: Credentials) -> dict:
         raise HTTPException(status_code=401, detail=str(exc))
     log.info("用户登录 %s", body.ident)
     return {"token": token, "user": {"email": body.ident.lower()}}
+
+
+class PasswordChange(BaseModel):
+    old_password: str
+    new_password: str
+
+
+@app.post("/api/auth/password")
+def change_password(body: PasswordChange, user: str = Depends(current_user)) -> dict:
+    try:
+        app.state.users.change_password(user, body.old_password, body.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    log.info("用户 %s 修改了密码", user)
+    return {"ok": True}
 
 
 @app.get("/api/auth/me")
@@ -283,6 +299,66 @@ def dataset_download(pair: str, start: str = "2025-01-01", end: str = "2026-12-0
     result = download_dataset(pair, settings.data_dir, s_ms, e_ms, proxy=settings.okx_proxy)
     log.info("下载完成 %s", result)
     return result
+
+
+# ---------- 异步回测任务（切页面/刷新都不丢） ----------
+import threading
+import uuid
+
+JOBS: dict[str, dict] = {}
+
+
+def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
+    JOBS[job_id]["status"] = "running"
+    try:
+        if req.engine == "freqtrade":
+            result = _freqtrade_backtest(req, user)
+        else:
+            df = load_local(req.pair, settings.data_dir)
+            if df is None:
+                raise RuntimeError("本地没有该交易对的数据")
+            df = slice_range(df, req.start, req.end)
+            s = settings.model_copy(update={"margin_per_trade": req.margin_per_trade or settings.margin_per_trade,
+                                            "leverage": req.leverage or settings.leverage})
+            res = run_backtest(df, s)
+            result = {
+                "engine": "qlab",
+                "summary": res.summary(),
+                "equity": [{"date": str(r.date), "equity": round(float(r.equity), 2)}
+                           for r in res.equity_curve.itertuples()],
+                "trades": [t.to_dict() for t in res.trades[-200:]],
+            }
+        JOBS[job_id].update({"status": "done", "result": result, "finished": time.time()})
+        log.info("回测任务 %s 完成（%s 笔）", job_id, result["summary"]["trades"])
+    except HTTPException as exc:
+        JOBS[job_id].update({"status": "error", "error": str(exc.detail), "finished": time.time()})
+    except Exception as exc:  # noqa: BLE001
+        JOBS[job_id].update({"status": "error", "error": str(exc)[:300], "finished": time.time()})
+        log.exception("回测任务 %s 失败", job_id)
+
+
+@app.post("/api/backtest/jobs")
+def create_job(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
+    job_id = uuid.uuid4().hex[:12]
+    JOBS[job_id] = {"id": job_id, "status": "queued", "owner": user, "created": time.time(),
+                    "request": req.model_dump()}
+    threading.Thread(target=_run_job, args=(job_id, req, user), daemon=True).start()
+    log.info("回测任务 %s 已提交（%s）", job_id, req.strategy or req.pair)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/api/backtest/jobs/{job_id}")
+def get_job(job_id: str, user: str = Depends(current_user)) -> dict:
+    job = JOBS.get(job_id)
+    if not job or job["owner"] != user:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return job
+
+
+@app.get("/api/backtest/jobs")
+def list_jobs(user: str = Depends(current_user)) -> list[dict]:
+    items = [j for j in JOBS.values() if j["owner"] == user]
+    return sorted(items, key=lambda j: j["created"], reverse=True)[:20]
 
 
 def _freqtrade_backtest(req: BacktestRequest, user: str) -> dict:

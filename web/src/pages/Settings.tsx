@@ -24,6 +24,33 @@ const BROKER = [
   ['okx_api_passphrase', 'API Passphrase'],
 ] as const
 
+function PasswordForm() {
+  const [oldPwd, setOld] = useState('')
+  const [newPwd, setNew] = useState('')
+  const [msg, setMsg] = useState<string | null>(null)
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    try {
+      await request('/api/auth/password', { method: 'POST', body: JSON.stringify({ old_password: oldPwd, new_password: newPwd }) })
+      setMsg('密码已修改，下次登录用新密码')
+      setOld(''); setNew('')
+    } catch (err) {
+      setMsg(String(err instanceof Error ? err.message : err))
+    }
+  }
+  return (
+    <section className="panel">
+      <h2>修改密码</h2>
+      {msg && <div className="toast">{msg}</div>}
+      <form className="row" onSubmit={submit}>
+        <input type="password" placeholder="原密码" value={oldPwd} onChange={(e) => setOld(e.target.value)} required />
+        <input type="password" placeholder="新密码（至少6位）" value={newPwd} onChange={(e) => setNew(e.target.value)} required minLength={6} />
+        <button>保存新密码</button>
+      </form>
+    </section>
+  )
+}
+
 export default function Settings() {
   const [cfg, setCfg] = useState<Config | null>(null)
   const [draft, setDraft] = useState<Config>({})
@@ -74,6 +101,7 @@ export default function Settings() {
   return (
     <>
       {msg && <div className="toast">{msg}</div>}
+      <PasswordForm />
       <section className="panel">
         <div className="panel-head"><h2>交易与机器人</h2><button onClick={save}>保存并生效</button></div>
         {render(TRADING)}

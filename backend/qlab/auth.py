@@ -79,6 +79,16 @@ class UserStore:
             raise ValueError("邮箱或密码错误")
         return self._sign(email.lower())
 
+    def change_password(self, account: str, old: str, new: str) -> None:
+        if len(new) < 6:
+            raise ValueError("新密码至少 6 位")
+        with self._conn() as con:
+            row = con.execute("select * from users where email=?", (account.lower(),)).fetchone()
+        if not row or not _verify(old, row["password_hash"]):
+            raise ValueError("原密码不正确")
+        with self._conn() as con:
+            con.execute("update users set password_hash=? where email=?", (_hash(new), account.lower()))
+
     def _sign(self, email: str) -> str:
         payload = base64.urlsafe_b64encode(
             json.dumps({"sub": email, "exp": int(time.time()) + 7 * 86400}).encode()

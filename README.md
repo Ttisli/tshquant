@@ -101,7 +101,9 @@ docker compose up --build     # http://127.0.0.1:8000 同时提供 API 和前端
 | GET | `/api/health` | 存活探针（无需登录） |
 | GET | `/api/status` | 运行状态、权益、持仓、最近错误 |
 | POST | `/api/engine/start` `/api/engine/stop` | 启停引擎 |
-| POST | `/api/backtest` | 跑回测，`engine=freqtrade` 调用 freqtrade；`engine=qlab` 用内置实现 |
+| POST | `/api/backtest` | 同步回测，`engine=freqtrade` 调用 freqtrade；`engine=qlab` 用内置实现 |
+| POST/GET | `/api/backtest/jobs[/{id}]` | 异步回测任务：提交后切页面/刷新都不丢，轮询取结果 |
+| POST | `/api/auth/password` | 登录后修改密码（校验原密码） |
 | GET | `/api/trades` `/api/signals` `/api/equity` | 账本查询 |
 | WS | `/ws?token=<token>` | 每 3 秒推送状态 + 最近 40 条日志 |
 
