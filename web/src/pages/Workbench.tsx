@@ -26,10 +26,13 @@ export default function Workbench() {
   const [dirty, setDirty] = useState(false)
   const [pairs, setPairs] = useState<string[]>([])
   const [selected, setSelected] = useState<string[]>([])
-  const [start, setStart] = useState('2025-01-01')
-  const [end, setEnd] = useState('2026-12-06')
-  const [wallet, setWallet] = useState(1000)
-  const [stake, setStake] = useState(150)
+  const savedParams = (() => {
+    try { return JSON.parse(localStorage.getItem('qlab_bt_params') || '{}') } catch { return {} }
+  })()
+  const [start, setStart] = useState<string>(savedParams.start ?? '2025-01-01')
+  const [end, setEnd] = useState<string>(savedParams.end ?? new Date().toISOString().slice(0, 10))
+  const [wallet, setWallet] = useState<number>(savedParams.wallet ?? 1000)
+  const [stake, setStake] = useState<number>(savedParams.stake ?? 150)
   const [maxOpen, setMaxOpen] = useState(10)
   const [job, setJob] = useState<Job | null>(null)
   const [section, setSection] = useState<Section>('overview')
@@ -53,6 +56,10 @@ export default function Workbench() {
     if (!meta) return
     api.strategySource(scope, meta.file).then((r) => { setCode(r.content); setDirty(false) }).catch(() => undefined)
   }, [current, strategies, scope])
+
+  useEffect(() => {
+    localStorage.setItem('qlab_bt_params', JSON.stringify({ start, end, wallet, stake, maxOpen, pairs: selected }))
+  }, [start, end, wallet, stake, maxOpen, selected])
 
   useEffect(() => {
     if (!job || job.status === 'done' || job.status === 'error') return
@@ -130,7 +137,22 @@ export default function Workbench() {
       </div>
 
       <div className="jq-status">
-        <span>设置：{start} 到 {end}，¥{wallet.toLocaleString()}，{stake}U/笔</span>
+        <span className="jq-params" style={{ margin: 0, gap: 8 }}>
+          <label>开始 <input type="date" value={start} onChange={(e) => setStart(e.target.value)} /></label>
+          <label>结束 <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
+          <label>本金
+            <input className="num" type="number" min={100} step={100} value={wallet}
+              onChange={(e) => setWallet(Number(e.target.value))} style={{ width: 96 }} />U
+          </label>
+          <label>每笔
+            <input className="num" type="number" min={10} step={10} value={stake}
+              onChange={(e) => setStake(Number(e.target.value))} style={{ width: 80 }} />U
+          </label>
+          <label>最多持仓
+            <input className="num" type="number" min={1} max={30} value={maxOpen}
+              onChange={(e) => setMaxOpen(Number(e.target.value))} style={{ width: 64 }} />
+          </label>
+        </span>
         <span className="jq-sep">|</span>
         <span>状态：{running ? '⏳ 回测中…' : job?.status === 'done' ? '✅ 回测完成' : job?.status === 'error' ? '❌ 回测失败' : '未运行'}</span>
         <span className="jq-sep">|</span>
@@ -174,11 +196,7 @@ export default function Workbench() {
               <textarea className="code jq-code" spellCheck={false} value={code}
                         onChange={(e) => { setCode(e.target.value); setDirty(true) }} />
               <div className="jq-params">
-                <label>开始 <input type="date" value={start} onChange={(e) => setStart(e.target.value)} /></label>
-                <label>结束 <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
-                <label>本金 <input className="num" type="number" value={wallet} onChange={(e) => setWallet(Number(e.target.value))} /></label>
-                <label>每笔 <input className="num" type="number" value={stake} onChange={(e) => setStake(Number(e.target.value))} /></label>
-                <label>最大持仓 <input className="num" type="number" value={maxOpen} onChange={(e) => setMaxOpen(Number(e.target.value))} /></label>
+                <span className="jq-hint">回测参数在最上面那行改，这里只挑币种</span>
                 <button className="jqbtn" onClick={() => setSelected(pairs)}>全选币种</button>
                 <button className="jqbtn" onClick={() => setSelected([])}>清空</button>
               </div>
