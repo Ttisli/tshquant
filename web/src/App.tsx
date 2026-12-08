@@ -90,6 +90,7 @@ export default function App() {
         </nav>
         <div className="side-foot">
           <div className="muted small">{email}</div>
+          <button className="ghost small" onClick={() => setTab('settings')}>修改密码</button>
           <button className="ghost small" onClick={() => { auth.clear(); setAuthed(false) }}>退出</button>
         </div>
       </aside>
