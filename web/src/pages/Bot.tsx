@@ -191,6 +191,8 @@ export default function Bot() {
               ? `${(snap.balance as any).available ?? 0} U` : '-'}</b></div>
           <div className="jq-metric"><span>每笔保证金</span><b>{info.stake ?? '-'} U</b></div>
           <div className="jq-metric"><span>币种数</span><b>{(info.pairs ?? []).length || '-'}</b></div>
+          <div className="jq-metric"><span>请求网关</span>
+            <b className={snap?.gateway ? 'num-pos' : 'num-neg'}>{snap?.gateway ? '正常' : '未启用'}</b></div>
         </div>
 
         <table className="jq-table">

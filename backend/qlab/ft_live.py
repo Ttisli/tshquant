@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import sys
 import sqlite3
 import subprocess
 import threading
@@ -24,6 +25,8 @@ PROXY = os.environ.get("QLAB_OKX_PROXY", "http://127.0.0.1:10808")
 CONFIG_FALLBACK = Path("/root/quant/freqtrade/config_fut10_live.json")   # 老链路里的 OKX 模拟盘密钥
 
 RUNTIME = Path(__file__).resolve().parent.parent / "runtime"
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+GATEWAY = f"http://127.0.0.1:{os.environ.get('QLAB_OKX_GATEWAY_PORT', '8123')}"
 CONFIG_PATH = RUNTIME / "bot_config.json"
 DB_PATH = RUNTIME / "bot_trades.sqlite"
 LOG_PATH = RUNTIME / "bot.log"
@@ -36,12 +39,42 @@ API_PASSWORD = "qlab-bot-local"
 log = logging.getLogger("qlab.bot")
 
 
+def ensure_gateway() -> bool:
+    """确保本地网关在跑（限流+重试+缓存），没跑就拉起来。返回是否可用。"""
+    import urllib.request
+
+    def healthy() -> bool:
+        try:
+            with urllib.request.urlopen(f"{GATEWAY}/healthz", timeout=2) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    if healthy():
+        return True
+    try:
+        subprocess.Popen([sys.executable, "-m", "qlab.okx_gateway"], cwd=str(BACKEND_DIR),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except Exception:
+        return False
+    for _ in range(20):                 # 最多等 6 秒
+        time.sleep(0.3)
+        if healthy():
+            log.info("OKX 本地网关已就绪 %s", GATEWAY)
+            return True
+    return False
+
+
 def _ccxt_conf() -> dict:
     conf: dict = {"timeout": 60000, "enableRateLimit": True,
                   "wsProxy": PROXY or None,
                   # demo 交易的密钥不能读 /asset/currencies，关掉这个一次性的币种表请求
                   "has": {"fetchCurrencies": False},
                   "options": {"fetchMarkets": {"types": ["spot", "swap"]}}}
+    if GATEWAY_OK[0]:
+        # 所有 OKX 请求先走本地网关：并发排队、抖动重试、行情短缓存
+        conf["urls"] = {"api": {"rest": GATEWAY}}
     if PROXY:
         conf["httpsProxy"] = PROXY
     return conf
@@ -119,6 +152,9 @@ def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool
     RUNTIME.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(json.dumps(conf, ensure_ascii=False, indent=1))
     return CONFIG_PATH
+
+
+GATEWAY_OK = [False]
 
 
 class BotManager:
@@ -291,6 +327,9 @@ class BotManager:
             strategy_path = Path(strategy_path)
             if not (strategy_path / f"{strategy}.py").exists():
                 raise FileNotFoundError(f"策略文件不存在：{strategy_path / (strategy + '.py')}")
+            GATEWAY_OK[0] = ensure_gateway()
+            if not GATEWAY_OK[0]:
+                log.warning("本地网关没起来，退回直连 OKX（并发高时可能报 ExchangeNotAvailable）")
             cfg = write_config(pairs=pairs, stake=stake, max_open=max_open,
                                dry_run=dry_run, keys=keys)
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -414,6 +453,16 @@ class BotManager:
             "winrate": round(float(data.get("winrate") or 0) * 100, 1),
         }
 
+    @staticmethod
+    def gateway_ok() -> bool:
+        """本地网关是否在跑（限流+重试层）。"""
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"{GATEWAY}/healthz", timeout=1.5) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
     def whitelist(self) -> list[str]:
         """运行中实际生效的币种（模拟盘会把不支持的币剔掉）。"""
         data = self._api("/api/v1/whitelist")
@@ -509,6 +558,7 @@ class BotManager:
             "profit": self.profit() if alive else {},
             "balance": self.balance() if alive else {},
             "closed": self.closed_trades(),
+            "gateway": self.gateway_ok(),
             "events": self.events(300),
             "log": self.log_tail(200),
         }
