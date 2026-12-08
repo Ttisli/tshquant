@@ -8,7 +8,7 @@ import Market from './pages/Market'
 import Settings from './pages/Settings'
 import Strategies from './pages/Strategies'
 import Workbench from './pages/Workbench'
-import { LogLine, Status, Trade, api, auth, wsUrl } from './api'
+import { BotSnapshot, LogLine, Status, Trade, api, auth, botApi, wsUrl } from './api'
 
 type Tab = 'workbench' | 'bot' | 'dashboard' | 'market' | 'data' | 'strategies' | 'logs' | 'settings'
 
@@ -31,6 +31,7 @@ export default function App() {
   const [trades, setTrades] = useState<Trade[]>([])
   const [live, setLive] = useState<LogLine[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [bot, setBot] = useState<BotSnapshot | null>(null)
 
   useEffect(() => {
     if (!authed) return
@@ -61,6 +62,14 @@ export default function App() {
     return () => { stop = true; clearInterval(id); ws?.close() }
   }, [authed])
 
+  useEffect(() => {
+    if (!authed) return
+    const tick = () => botApi.status().then(setBot).catch(() => undefined)
+    tick()
+    const id = window.setInterval(tick, 6000)
+    return () => window.clearInterval(id)
+  }, [authed])
+
   if (!authed) return <Auth onDone={() => setAuthed(true)} />
 
   async function toggleEngine() {
@@ -78,11 +87,21 @@ export default function App() {
           <span>量化研究平台</span><span>策略回测</span><span>实盘监控</span><span>数据字典</span>
         </nav>
         <div className="spacer" />
-        <span className={status?.running ? 'pill on' : 'pill'} style={{ background: '#22304a', color: '#c7d2e0', border: 0 }}>
-          {status?.running ? '引擎运行中' : '引擎已停止'}
+        <span className={bot?.running ? 'pill on' : 'pill'}
+          style={{ background: bot?.running ? '#1f6f4a' : '#22304a', color: '#dbe6f2', border: 0 }}
+          title="交易机器人：跑你选的策略，在 OKX 模拟盘真实下单">
+          {bot?.running ? `机器人运行中 · ${bot.info?.strategy ?? ''}` : '机器人已停'}
         </span>
-        <button className="jqbtn" onClick={toggleEngine} style={{ marginRight: 10 }}>
-          {status?.running ? '停止引擎' : '启动引擎'}
+        <button className="jqbtn" style={{ marginRight: 8 }}
+          onClick={async () => { await botApi.stop().catch(() => undefined); setTab('bot'); setBot(await botApi.status().catch(() => null)) }}
+          disabled={!bot?.running} title="停止交易机器人（会撤掉未成交挂单）">停止机器人</button>
+        <span className="pill" style={{ background: '#22304a', color: '#8b9bb4', border: 0 }}
+          title="纸面引擎：仓库内置的简化策略，只在本地撮合记账，不碰 OKX">
+          纸面引擎{status?.running ? '运行中' : '已停'}
+        </span>
+        <button className="jqbtn" onClick={toggleEngine} style={{ marginRight: 10, fontSize: 11.5, padding: '4px 9px' }}
+          title="启动/停止纸面引擎（本地模拟，不向交易所下单）">
+          {status?.running ? '停止纸面' : '启动纸面'}
         </button>
         <span style={{ color: '#c7d2e0', fontSize: 12.5 }}>{email}</span>
         <div className="avatar" onClick={() => { auth.clear(); setAuthed(false) }} title="退出登录">
