@@ -80,7 +80,9 @@ export default function App() {
         <span className={bot?.running ? 'pill on' : 'pill'}
           style={{ background: bot?.running ? '#1f6f4a' : '#22304a', color: '#dbe6f2', border: 0 }}
           title="交易机器人：跑你选的策略，在 OKX 模拟盘真实下单">
-          {bot?.running ? `机器人运行中 · ${bot.info?.strategy ?? ''}` : '机器人已停'}
+          {bot?.running
+            ? <>机器人运行中<span className="pill-strategy"> · {bot.info?.strategy ?? ''}</span></>
+            : '机器人未运行'}
         </span>
         <button className="jqbtn" style={{ marginRight: 8 }}
           onClick={async () => { await botApi.stop().catch(() => undefined); setTab('bot'); setBot(await botApi.status().catch(() => null)) }}

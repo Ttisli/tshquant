@@ -179,6 +179,8 @@ button.link { background: none; border: 0; color: var(--blue); cursor: pointer; 
 }
 
 @media (max-width: 560px) {
+  .whoami { display: none; }
+  .pill-strategy { display: none; }
   .jq-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pairgrid { grid-template-columns: 1fr; max-height: 210px; }
   .jq-title { font-size: 14px; }

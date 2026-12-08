@@ -116,7 +116,7 @@ export default function Bot() {
           <h2>交易机器人 · {running ? `运行中（${info.strategy}）` : '未运行'}</h2>
           <div className="row">
             <span className={`jq-chip ${running ? 'on' : ''}`}>
-              {running ? (info.dry_run ? '本地试跑' : 'OKX 模拟盘') : '停止'}
+              {running ? (info.dry_run ? '本地试跑' : 'OKX 模拟盘') : '未运行'}
             </span>
             <button className="jqbtn primary" onClick={start} disabled={busy || running}>启动</button>
             <button className="jqbtn" onClick={stop} disabled={busy || !running}>停止</button>
