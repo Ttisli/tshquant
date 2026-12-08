@@ -139,6 +139,15 @@ def find_gaps(existing: pd.DataFrame | None, start_ms: int, end_ms: int, step_ms
         gaps.append((start_ms, min(lo, end_ms)))
     if end_ms > hi + step_ms:
         gaps.append((max(hi + step_ms, start_ms), end_ms))
+
+    # 中间的断档也要补（比如某段时间没抓到）；统一换成毫秒，别依赖 pandas 的 datetime 分辨率
+    stamps = [int(ts.timestamp() * 1000) for ts in existing["date"]]
+    for prev, cur in zip(stamps, stamps[1:]):
+        if cur - prev > 2 * step_ms:
+            a, b = prev + step_ms, min(cur, end_ms)
+            if start_ms <= a < b:
+                gaps.append((a, b))
+    gaps.sort()
     return [(a, b) for a, b in gaps if a < b]
 
 
@@ -300,8 +309,10 @@ def rebuild_derived(data_dir: Path, pair: str, from_bar: str = "5m",
         dst = target_path(data_dir, pair, tf)
         if dst.exists():
             old = _read(dst)
-            if old is not None and len(old) and old["date"].iloc[-1] >= base["date"].iloc[-1]:
-                continue
+            if (old is not None and len(old)
+                    and old["date"].iloc[-1] >= base["date"].iloc[-1]
+                    and old["date"].iloc[0] <= base["date"].iloc[0]):
+                continue              # 起点和终点都覆盖了才算没落后
         res = (base.set_index("date").resample(tf)
                .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
                .dropna().reset_index())
@@ -331,25 +342,36 @@ def download(pair: str, data_dir: Path, start_ms: int, end_ms: int, bar: str = "
                 "end": _fmt(existing["date"].iloc[-1].timestamp() * 1000),
                 "note": "该区间本地已有数据，无需下载"}
 
-    tmp = target.with_suffix(target.suffix + ".fetch")
+    parts: list[Path] = []
     fetched = 0
     empty_gaps: list[tuple[int, int]] = []
     try:
-        for a, b in gaps:
-            got = _fetch(inst, bar, a, b, proxy, tmp, progress=progress, workers=workers)
+        for gi, (a, b) in enumerate(gaps):
+            tmp_i = target.with_name(target.name + f".part{gi}.fetch")
+            got = _fetch(inst, bar, a, b, proxy, tmp_i, progress=progress, workers=workers)
             fetched += got
-            if got == 0:
+            if got:
+                parts.append(tmp_i)
+            else:
+                if tmp_i.exists():
+                    tmp_i.unlink()
                 empty_gaps.append((a, b))
         if fetched == 0:
-            # 拉不到不一定是代理问题：币上市时间晚于请求起点时，交易所本来就没有更早的 K 线
             return {**base, "added": 0, "rows": base["before_rows"], "skipped": True,
                     "start": _fmt(existing["date"].iloc[0].timestamp() * 1000) if existing is not None and len(existing) else None,
                     "end": _fmt(existing["date"].iloc[-1].timestamp() * 1000) if existing is not None and len(existing) else None,
                     "gaps": [[_fmt(a), _fmt(b)] for a, b in gaps],
                     "note": "交易所这段区间没有行情（该币上市晚于请求起点，或代理抖动），本地数据保持不变"}
 
-        fresh = pd.read_parquet(tmp)
-        fresh["date"] = pd.to_datetime(fresh["date"], utc=True)
+        fresh_parts = []
+        for pth in parts:
+            df = pd.read_parquet(pth)
+            df["date"] = pd.to_datetime(df["date"], utc=True)
+            fresh_parts.append(df)
+        fresh = pd.concat(fresh_parts, ignore_index=True) if fresh_parts else pd.DataFrame(columns=COLUMNS)
+        if fresh.empty:
+            return {**base, "added": 0, "rows": base["before_rows"], "skipped": True,
+                    "note": "取到的数据为空，本地保持不变"}
         frames = [fresh] + ([existing] if existing is not None and len(existing) else [])
         merged = (pd.concat(frames, ignore_index=True)
                   .drop_duplicates("date", keep="last")
@@ -376,9 +398,9 @@ def download(pair: str, data_dir: Path, start_ms: int, end_ms: int, bar: str = "
             "rebuilt": rebuilt,
         }
     finally:
-        if tmp.exists():
+        for pth in parts:
             try:
-                tmp.unlink()
+                pth.unlink()
             except OSError:
                 pass
 
