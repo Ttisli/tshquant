@@ -254,9 +254,23 @@ def _fetch(inst: str, bar: str, start_ms: int, end_ms: int, proxy: str,
             for c in box.values():
                 c.close()
 
+    failed: list[tuple[int, int]] = []
+
+    def work_track(span: tuple[int, int]) -> None:
+        before = state["kept"]
+        work(span)
+        if state["kept"] == before:
+            failed.append(span)
+
     try:
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(slices) or 1))) as pool:
-            list(pool.map(work, slices))
+            list(pool.map(work_track, slices))
+        if failed:                       # 代理抖一下不该直接放弃，失败的分片再跑一轮
+            retry = list(failed)
+            failed.clear()
+            for span in retry:
+                time.sleep(1.0)
+                work(span)
     finally:
         with lock:
             flush_locked()
@@ -319,11 +333,20 @@ def download(pair: str, data_dir: Path, start_ms: int, end_ms: int, bar: str = "
 
     tmp = target.with_suffix(target.suffix + ".fetch")
     fetched = 0
+    empty_gaps: list[tuple[int, int]] = []
     try:
         for a, b in gaps:
-            fetched += _fetch(inst, bar, a, b, proxy, tmp, progress=progress, workers=workers)
+            got = _fetch(inst, bar, a, b, proxy, tmp, progress=progress, workers=workers)
+            fetched += got
+            if got == 0:
+                empty_gaps.append((a, b))
         if fetched == 0:
-            return {**base, "added": 0, "rows": base["before_rows"], "error": "OKX 没有返回数据"}
+            # 拉不到不一定是代理问题：币上市时间晚于请求起点时，交易所本来就没有更早的 K 线
+            return {**base, "added": 0, "rows": base["before_rows"], "skipped": True,
+                    "start": _fmt(existing["date"].iloc[0].timestamp() * 1000) if existing is not None and len(existing) else None,
+                    "end": _fmt(existing["date"].iloc[-1].timestamp() * 1000) if existing is not None and len(existing) else None,
+                    "gaps": [[_fmt(a), _fmt(b)] for a, b in gaps],
+                    "note": "交易所这段区间没有行情（该币上市晚于请求起点，或代理抖动），本地数据保持不变"}
 
         fresh = pd.read_parquet(tmp)
         fresh["date"] = pd.to_datetime(fresh["date"], utc=True)
@@ -339,8 +362,14 @@ def download(pair: str, data_dir: Path, start_ms: int, end_ms: int, bar: str = "
                 except OSError:
                     pass
         rebuilt = rebuild_derived(data_dir, pair, bar) if derived and bar == "5m" else []
+        grew = int(len(merged) - len(existing)) if existing is not None and len(existing) else int(len(merged))
+        note = None
+        if empty_gaps:
+            note = "部分区间交易所没有数据：" + "、".join(f"{_fmt(a)}~{_fmt(b)}" for a, b in empty_gaps)
+        if grew == 0:
+            note = "取到的 K 线与本地重复，文件没有变化（区间其实已覆盖）"
         return {
-            **base, "added": int(fetched), "rows": int(len(merged)),
+            **base, "added": max(0, grew), "fetched": int(fetched), "rows": int(len(merged)), "note": note,
             "start": _fmt(merged["date"].iloc[0].timestamp() * 1000),
             "end": _fmt(merged["date"].iloc[-1].timestamp() * 1000),
             "gaps": [[_fmt(a), _fmt(b)] for a, b in gaps],
