@@ -170,7 +170,10 @@ export default function Data() {
       <section className="panel">
         <div className="panel-head">
           <h2>本地K线 · {items.length} 个数据集 / {total.toLocaleString()} 根</h2>
-          <button className="jqbtn" onClick={load}>刷新</button>
+          <div className="row">
+            <span className="jq-hint">永续合约都在 futures/ 下，现货才放根目录（freqtrade 的约定，当前策略只用永续）</span>
+            <button className="jqbtn" onClick={load}>刷新</button>
+          </div>
         </div>
         <table className="jq-table">
           <thead>
