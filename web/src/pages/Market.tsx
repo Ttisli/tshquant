@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import Candles from '../Candles'
+import TVChart from '../TVChart'
 import { request } from '../api'
 
 type Bar = { t: string; o: number; h: number; l: number; c: number; v: number }
 
 export default function Market({ pairs }: { pairs: string[] }) {
   const [pair, setPair] = useState(pairs[0] ?? 'BTC/USDT:USDT')
-  const [limit, setLimit] = useState(240)
+  const [limit, setLimit] = useState(300)
+  const [bar, setBar] = useState('5m')
   const [source, setSource] = useState<'live' | 'local'>('live')
   const [auto, setAuto] = useState(true)
   const [bars, setBars] = useState<Bar[]>([])
@@ -18,7 +19,7 @@ export default function Market({ pairs }: { pairs: string[] }) {
   const load = async () => {
     try {
       const r = await request<{ pair: string; bars: Bar[]; source: string; warning?: string }>(
-        `/api/candles?pair=${encodeURIComponent(pair)}&limit=${limit}&source=${source}`,
+        `/api/candles?pair=${encodeURIComponent(pair)}&limit=${limit}&source=${source}&bar=${bar}`,
       )
       setBars(r.bars)
       setMeta({ source: r.source, warning: r.warning })
@@ -34,7 +35,7 @@ export default function Market({ pairs }: { pairs: string[] }) {
     if (timer.current) window.clearInterval(timer.current)
     if (auto) timer.current = window.setInterval(load, 5000)
     return () => { if (timer.current) window.clearInterval(timer.current) }
-  }, [pair, limit, source, auto])
+  }, [pair, limit, source, auto, bar])
 
   const last = bars[bars.length - 1]
   const prev = bars[bars.length - 2]
@@ -48,10 +49,16 @@ export default function Market({ pairs }: { pairs: string[] }) {
           <select value={pair} onChange={(e) => setPair(e.target.value)}>
             {pairs.map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
+          <select value={bar} onChange={(e) => setBar(e.target.value)}>
+            <option value="5m">5 分钟</option>
+            <option value="15m">15 分钟</option>
+            <option value="1h">1 小时</option>
+            <option value="4h">4 小时</option>
+            <option value="1d">日线</option>
+          </select>
           <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-            <option value={120}>120根</option>
-            <option value={240}>240根</option>
-            <option value={480}>480根</option>
+            <option value={150}>150根</option>
+            <option value={300}>300根</option>
           </select>
           <select value={source} onChange={(e) => setSource(e.target.value as 'live' | 'local')}>
             <option value="live">OKX 实时</option>
@@ -65,17 +72,7 @@ export default function Market({ pairs }: { pairs: string[] }) {
       </div>
       {error && <div className="error">{error}</div>}
       {meta?.warning && <div className="toast">实时接口异常，已回落本地：{meta.warning}</div>}
-      {last && (
-        <div className="stats-row">
-          <span>收 <b className={chg >= 0 ? 'up' : 'down'}>{last.c}</b> ({chg.toFixed(2)}%)</span>
-          <span>高 <b>{last.h}</b></span>
-          <span>低 <b>{last.l}</b></span>
-          <span>量 <b>{last.v.toFixed(0)}</b></span>
-          <span>K线 {last.t}</span>
-          <span className="muted">更新于 {updated} · 来源 {meta?.source}</span>
-        </div>
-      )}
-      <Candles bars={bars} />
+      <TVChart bars={bars} height={470} />
     </section>
   )
 }

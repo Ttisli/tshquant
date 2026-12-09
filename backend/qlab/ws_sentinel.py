@@ -249,7 +249,7 @@ class Sentinel:
         bar = BAR_MS[st.bar]
         # 最近一根“本该已经收盘”的 K 线：只有它没落盘才算真空档，
         # 否则每根还没收盘就判成缺，重连时会一次性打出几十个请求把交易所惹毛（会 403）
-        expected_last = (now_ms // bar - 1) * bar
+        expected_last = (now_ms // bar - 3) * bar
         if st.last_ts >= expected_last:
             return
         rows = fetch_recent(st.inst, st.bar, 300)
@@ -308,8 +308,8 @@ class Sentinel:
         while True:
             try:
                 async with websockets.connect(WS_URL, proxy=PROXY, max_size=None,
-                                              open_timeout=25, ping_interval=15,
-                                              ping_timeout=30) as ws:
+                                              open_timeout=25, ping_interval=30,
+                                              ping_timeout=90) as ws:
                     await ws.send(json.dumps({"op": "subscribe", "args": args}))
                     self.ws = ws
                     self.connected = True
@@ -318,9 +318,16 @@ class Sentinel:
                     log.info("WS 已连接，%d 个频道", len(args))
                     # 补洞放到后台，别挡住收包（挡住会被交易所判成 ping 超时踢掉）
                     asyncio.create_task(asyncio.to_thread(self.backfill_all))
+                    pinger = asyncio.create_task(self._keepalive(ws))
                     self.write_state()
                     while True:
-                        msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=120))
+                        raw = await asyncio.wait_for(ws.recv(), timeout=120)
+                        if isinstance(raw, str) and not raw.lstrip().startswith("{"):
+                            continue          # OKX 对 ping 会回一个纯文本 pong，不是 JSON
+                        try:
+                            msg = json.loads(raw)
+                        except Exception:
+                            continue
                         if "data" not in msg:
                             if msg.get("event") == "error":
                                 log.warning("WS 返回错误：%s", msg)
@@ -336,6 +343,16 @@ class Sentinel:
                 self.write_state()
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 30.0)
+
+    async def _keepalive(self, ws) -> None:
+        """OKX 要求客户端每 30 秒内发一次应用层 ping，不发就断（日志里那些
+        “no close frame received or sent” 就是这么来的）。"""
+        try:
+            while True:
+                await asyncio.sleep(20)
+                await ws.send("ping")
+        except Exception:
+            return
 
     async def sync_pairs(self) -> None:
         """机器人换了币池就跟着换频道，别让哨兵和 freqtrade 跑两套。"""

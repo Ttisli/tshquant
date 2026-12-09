@@ -16,9 +16,14 @@ def to_inst(pair: str) -> str:
     return pair.replace("/", "-")
 
 
+OKX_BAR = {"1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m",
+           "1h": "1H", "2h": "2H", "4h": "4H", "6h": "6H", "12h": "12H", "1d": "1D"}
+
+
 def fetch_candles(pair: str, limit: int = 240, bar: str = "5m", proxy: str = "", ttl: float = 2.0) -> dict:
     """返回 {pair, bars, source, ts}；失败抛异常由调用方兜底。"""
     inst = to_inst(pair)
+    bar = OKX_BAR.get(bar, bar)
     key = f"{inst}:{bar}:{limit}"
     now = time.time()
     hit = _cache.get(key)

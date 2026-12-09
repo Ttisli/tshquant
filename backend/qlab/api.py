@@ -479,24 +479,32 @@ def screen_pairs(req: ScreenRequest, user: str = Depends(current_user)) -> dict:
 # ---------- 行情 ----------
 @app.get("/api/candles")
 def candles(pair: str = "BTC/USDT:USDT", limit: int = 300, source: str = "live",
-            user: str = Depends(current_user)) -> dict:
-    """source=live 直连 OKX（默认），source=local 读本地数据集。"""
+            bar: str = "5m", user: str = Depends(current_user)) -> dict:
+    """source=live 直连 OKX（默认），source=local 读本地数据集；bar 支持 5m/15m/1h/4h/1d。"""
     if source == "live":
         try:
-            return live_candles(pair, limit=limit, proxy=settings.okx_proxy)
+            return live_candles(pair, limit=limit, bar=bar, proxy=settings.okx_proxy)
         except Exception as exc:  # 网络异常时回落到本地，前端能看到 stale 标记
             log.warning("实时行情失败，回落本地：%s", exc)
-            local = _local_candles(pair, limit)
+            local = _local_candles(pair, limit, bar)
             local["source"] = "local-fallback"
             local["warning"] = str(exc)[:120]
             return local
-    return _local_candles(pair, limit)
+    return _local_candles(pair, limit, bar)
 
 
-def _local_candles(pair: str, limit: int) -> dict:
+def _local_candles(pair: str, limit: int, bar: str = "5m") -> dict:
     df = load_local(pair, settings.data_dir)
     if df is None:
         raise HTTPException(status_code=404, detail="本地没有该交易对的数据")
+    rule = {"5m": None, "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1D"}.get(bar)
+    if rule:
+        try:
+            g = df.set_index("date").resample(rule).agg(
+                {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+            df = g.reset_index()
+        except Exception:
+            pass
     tail = df.tail(limit)
     return {
         "pair": pair, "source": "local",
