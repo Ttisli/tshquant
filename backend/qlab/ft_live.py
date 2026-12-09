@@ -443,7 +443,9 @@ class BotManager:
         if self.proc is not None:
             return self.proc.poll() is None
         if self.pid:
-            return Path(f"/proc/{self.pid}").exists()
+            if Path(f"/proc/{self.pid}").exists():
+                return True
+            self.pid = None                      # 进程已经没了，别拿旧 pid 卡住判断
         return self._probe_alive()
 
     def _probe_alive(self) -> bool:
