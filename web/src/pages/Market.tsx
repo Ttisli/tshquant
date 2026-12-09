@@ -40,7 +40,7 @@ export default function Market({ pairs }: { pairs: string[] }) {
   useEffect(() => {
     load(true)
     if (timer.current) window.clearInterval(timer.current)
-    if (auto) timer.current = window.setInterval(() => load(false), 5000)
+    if (auto) timer.current = window.setInterval(() => load(false), 10000)
     return () => { if (timer.current) window.clearInterval(timer.current) }
   }, [pair, limit, source, auto, bar])
 
@@ -73,7 +73,7 @@ export default function Market({ pairs }: { pairs: string[] }) {
             <option value="local">本地数据</option>
           </select>
           <button className={auto ? '' : 'ghost'} onClick={() => setAuto(!auto)}>
-            {auto ? '自动刷新中' : '已暂停'}
+            {auto ? '10 秒刷新' : '已暂停'}
           </button>
           <button className="ghost" onClick={() => load(true)}>刷新</button>
         </div>

@@ -49,7 +49,7 @@ def _client(verify: bool) -> httpx.Client:
     with _CLIENT_LOCK:
         client = _CLIENTS.get(verify)
         if client is None:
-            client = httpx.Client(timeout=30, proxy=PROXY or None, verify=verify, trust_env=False,
+            client = httpx.Client(timeout=12, proxy=PROXY or None, verify=verify, trust_env=False,
                                   follow_redirects=True,
                                   limits=httpx.Limits(max_connections=32, max_keepalive_connections=32,
                                                       keepalive_expiry=90))
@@ -69,28 +69,32 @@ def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[
     last_error = ""
     for attempt in range(RETRIES):
         verify = attempt < RETRIES - 2        # 最后两次退到不校验证书（代理会错签）
-        with SEM:
-            try:
-                resp = _client(verify).request(method, UPSTREAM + path, headers=headers, content=body)
-                payload = resp.content
-                # OKX 用 HTTP 200 + code 字段表达错误；网络类错误码也重试一次
-                if resp.status_code == 200 and payload:
-                    try:
-                        code = json.loads(payload).get("code")
-                    except Exception:
-                        code = None
-                    if code in ("50011", "50001", "50004", "50013"):
-                        last_error = f"code={code}"
-                        time.sleep(0.4 * (attempt + 1))
-                        continue
-                    if _cacheable(method, path):
-                        with CACHE_LOCK:
-                            CACHE[key] = (time.time(), resp.status_code, payload)
-                    return resp.status_code, payload, resp.headers.get("content-type", "application/json")
-                last_error = f"http {resp.status_code}"
-            except Exception as exc:                      # noqa: BLE001
-                last_error = f"{type(exc).__name__}: {exc}"
-            time.sleep(0.35 * (attempt + 1))
+        # 排队太久就直接放弃，别让请求堆在上游超时里把线程池吃干
+        if not SEM.acquire(timeout=4):
+            return 503, json.dumps({"code": "50000", "msg": "gateway: busy", "data": []}).encode(), \
+                "application/json"
+        try:
+            resp = _client(verify).request(method, UPSTREAM + path, headers=headers, content=body)
+            payload = resp.content
+            if resp.status_code == 200 and payload:
+                try:
+                    code = json.loads(payload).get("code")
+                except Exception:
+                    code = None
+                if code in ("50011", "50001", "50004", "50013"):
+                    last_error = f"code={code}"
+                    time.sleep(0.4 * (attempt + 1))
+                    continue
+                if _cacheable(method, path):
+                    with CACHE_LOCK:
+                        CACHE[key] = (time.time(), resp.status_code, payload)
+                return resp.status_code, payload, resp.headers.get("content-type", "application/json")
+            last_error = f"http {resp.status_code}"
+        except Exception as exc:                      # noqa: BLE001
+            last_error = f"{type(exc).__name__}: {exc}"
+        finally:
+            SEM.release()
+        time.sleep(0.35 * (attempt + 1))
     log.warning("上游失败 %s %s：%s", method, path, last_error[:160])
     return 502, json.dumps({"code": "50000", "msg": f"gateway: {last_error}"[:180], "data": []}).encode(), \
         "application/json"
