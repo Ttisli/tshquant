@@ -136,6 +136,20 @@ def ensure_timeframes(pairs: list[str], extra: ("tuple[str, ...]") = ("1h",)) ->
     return created
 
 
+def _range_ms(timerange: str) -> tuple[int, int]:
+    """'20230101-20261209' → (起, 止) 毫秒；取不到就用近两年兜底。"""
+    import datetime as _dt
+    try:
+        a, b = timerange.split("-")[:2]
+        start = _dt.datetime.strptime(a[:8], "%Y%m%d")
+        end = _dt.datetime.strptime(b[:8], "%Y%m%d")
+        return (int(start.replace(tzinfo=_dt.timezone.utc).timestamp() * 1000),
+                int(end.replace(tzinfo=_dt.timezone.utc).timestamp() * 1000))
+    except Exception:
+        now = _dt.datetime.now(_dt.timezone.utc)
+        return (int((now - _dt.timedelta(days=730)).timestamp() * 1000), int(now.timestamp() * 1000))
+
+
 def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                  stake: float, wallet: float, max_open: int, timeout: int = 900,
                  control: BacktestControl | None = None) -> dict:
@@ -214,6 +228,12 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         trades = st.get("trades", [])
         curve = _read_wallet_curve(results[-1])
         by_pair_map = _by_pair(trades)
+        equity_points = _equity_from_trades(
+            [{"pnl": round(float(t.get("profit_abs") or 0), 2),
+              "exit_ts": t.get("close_timestamp") or t.get("open_timestamp"),
+              "entry_ts": t.get("open_timestamp")} for t in trades], wallet)
+        trade_rows = [{"pnl": round(float(t.get("profit_abs") or 0), 2)} for t in trades]
+        metrics = quant_metrics(equity_points, trade_rows, wallet, *_range_ms(timerange))
         return {
             "engine": "freqtrade",
             "strategy": name,
@@ -229,10 +249,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 "win_rate": round(float(st.get("winrate", 0)) * 100, 2),
                 "profit_factor": round(float(st.get("profit_factor") or 0), 3),
             },
-            "equity": _equity_from_trades(
-                [{"pnl": round(float(t.get("profit_abs") or 0), 2),
-                  "exit_ts": t.get("close_timestamp") or t.get("open_timestamp"),
-                  "entry_ts": t.get("open_timestamp")} for t in trades], wallet),
+            "equity": equity_points,
             "trades": sorted(
                 [
                     {
@@ -249,6 +266,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 key=lambda x: int(x.get("entry_ts") or x.get("exit_ts") or 0),
             ),
             "by_pair": by_pair_map,
+            "metrics": metrics,
             "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-20000:],
         }
 
@@ -299,6 +317,7 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
             "note": "分批执行后合并；回撤取各批最大值，属保守估计",
         },
         "equity": merged_curve,
+        "metrics": quant_metrics(merged_curve, trades, wallet, *_range_ms(timerange)),
         "trades": sorted(trades, key=lambda x: int(x.get("entry_ts") or x.get("exit_ts") or 0)),
         "by_pair": dict(sorted(by_pair.items(), key=lambda kv: kv[1]["pnl"], reverse=True)),
         "pairs_tested": len(pairs),
@@ -334,6 +353,147 @@ def _read_wallet_curve(zip_path: Path) -> list[dict]:
     for row in df.iloc[::step].itertuples():
         out.append({"date": str(getattr(row, "date"))[:19], "equity": round(float(getattr(row, col)), 2)})
     return out
+
+
+
+# ---------- 聚宽口径指标 ----------
+def _load_benchmark(username_pairs: list[str], start_ms: int, end_ms: int) -> list[tuple[int, float]]:
+    """基准：BTC 买入持有。用本地 5m 数据重采样成日线，取收盘价。"""
+    try:
+        import pandas as pd
+        for name in ("BTC_USDT_USDT-5m-futures.feather", "BTC_USDT_USDT-1h-futures.feather"):
+            f = DATA_ROOT / "futures" / name
+            if not f.exists():
+                f = DATA_ROOT / name
+            if not f.exists():
+                continue
+            df = pd.read_feather(f, columns=["date", "close"])
+            df = df[(df["date"] >= pd.Timestamp(start_ms, unit="ms", tz="UTC")) &
+                    (df["date"] <= pd.Timestamp(end_ms, unit="ms", tz="UTC"))]
+            if df.empty:
+                continue
+            day = df.set_index("date")["close"].resample("1D").last().dropna()
+            return [(int(ts.timestamp() * 1000), float(v)) for ts, v in day.items()]
+    except Exception:
+        log.warning("基准数据读取失败", exc_info=True)
+    return []
+
+
+def _daily_returns(points: list[dict]) -> dict[str, float]:
+    """把权益曲线按自然日取最后一点，算日收益率。"""
+    import datetime as _dt
+    by_day: dict[str, float] = {}
+    for p in points:
+        d = p.get("date")
+        if not d:
+            continue
+        by_day[d[:10]] = float(p["equity"])
+    days = sorted(by_day)
+    out: dict[str, float] = {}
+    for i in range(1, len(days)):
+        prev = by_day[days[i - 1]]
+        if prev:
+            out[days[i]] = by_day[days[i]] / prev - 1
+    return out
+
+
+def _bench_daily(bench: list[tuple[int, float]]) -> dict[str, float]:
+    import datetime as _dt
+    by_day: dict[str, float] = {}
+    for ts, close in bench:
+        by_day[_dt.datetime.utcfromtimestamp(ts / 1000).strftime("%Y-%m-%d")] = close
+    days = sorted(by_day)
+    return {days[i]: by_day[days[i]] / by_day[days[i - 1]] - 1
+            for i in range(1, len(days)) if by_day[days[i - 1]]}
+
+
+def _stats(vals: list[float]) -> tuple[float, float]:
+    if not vals:
+        return 0.0, 0.0
+    m = sum(vals) / len(vals)
+    var = sum((v - m) ** 2 for v in vals) / max(1, len(vals) - 1)
+    return m, var ** 0.5
+
+
+def quant_metrics(points: list[dict], trades: list[dict], wallet: float,
+                  start_ms: int, end_ms: int) -> dict:
+    """聚宽「收益概述」那一套：年化、超额、alpha/beta、夏普、索提诺、信息比率、波动率等。"""
+    import datetime as _dt
+    import math
+
+    days = max(1, (end_ms - start_ms) / 86400000)
+    ret_daily = _daily_returns(points)
+    bench_rows = _load_benchmark([], start_ms, end_ms)
+    bench_daily = _bench_daily(bench_rows)
+
+    bench_ret = 0.0
+    if bench_rows:
+        first, last = bench_rows[0][1], bench_rows[-1][1]
+        bench_ret = (last / first - 1) if first else 0.0
+
+    final_equity = points[-1]["equity"] if points else wallet
+    strat_ret = final_equity / wallet - 1 if wallet else 0.0
+    ann = (1 + strat_ret) ** (365 / days) - 1 if strat_ret > -1 else -1.0
+    bench_ann = (1 + bench_ret) ** (365 / days) - 1 if bench_ret > -1 else -1.0
+
+    common = sorted(set(ret_daily) & set(bench_daily))
+    s_r = [ret_daily[d] for d in common]
+    b_r = [bench_daily[d] for d in common]
+    if len(common) > 2:
+        ms, ss = _stats(s_r)
+        mb, sb = _stats(b_r)
+        cov = sum((s_r[i] - ms) * (b_r[i] - mb) for i in range(len(common))) / (len(common) - 1)
+        beta = cov / (sb ** 2) if sb else 0.0
+        alpha = (ms - beta * mb) * 365
+        excess = [s_r[i] - b_r[i] for i in range(len(common))]
+        me, se = _stats(excess)
+        info = me / se * math.sqrt(365) if se else 0.0
+        sharpe = (ms * 365 - 0.0) / (ss * math.sqrt(365)) if ss else 0.0
+        downside = [v for v in s_r if v < 0]
+        dstd = (sum(v * v for v in downside) / len(downside)) ** 0.5 if downside else 0.0
+        sortino = ms * 365 / (dstd * math.sqrt(365)) if dstd else 0.0
+        vol_s, vol_b = ss * math.sqrt(365), sb * math.sqrt(365)
+    else:
+        beta = alpha = info = sharpe = sortino = vol_s = vol_b = 0.0
+
+    # 最大回撤与区间
+    peak, peak_ts, dd, dd_span = wallet, None, 0.0, (None, None)
+    best_peak_ts = None
+    for p in points:
+        eq = float(p["equity"])
+        ts = p.get("date")
+        if eq >= peak:
+            peak, best_peak_ts = eq, ts
+        else:
+            d = (peak - eq) / peak if peak else 0
+            if d > dd:
+                dd, dd_span = d, (best_peak_ts, ts)
+
+    win_days = [d for d, r in ret_daily.items() if r > 0]
+    daily_win = len(win_days) / len(ret_daily) * 100 if ret_daily else 0.0
+    excess_daily = [ret_daily[d] - bench_daily.get(d, 0.0) for d in sorted(ret_daily)]
+    avg_excess = sum(excess_daily) / len(excess_daily) * 100 if excess_daily else 0.0
+
+    return {
+        "annual_return_pct": round(ann * 100, 2),
+        "benchmark_return_pct": round(bench_ret * 100, 2),
+        "benchmark_annual_pct": round(bench_ann * 100, 2),
+        "excess_return_pct": round((strat_ret - bench_ret) * 100, 2),
+        "alpha": round(alpha, 3),
+        "beta": round(beta, 3),
+        "sharpe": round(sharpe, 3),
+        "sortino": round(sortino, 3),
+        "info_ratio": round(info, 3),
+        "volatility_pct": round(vol_s * 100, 2),
+        "bench_volatility_pct": round(vol_b * 100, 2),
+        "daily_win_pct": round(daily_win, 2),
+        "avg_excess_daily_pct": round(avg_excess, 2),
+        "max_drawdown_pct": round(dd * 100, 2),
+        "max_drawdown_span": [dd_span[0][:10] if dd_span[0] else None,
+                              dd_span[1][:10] if dd_span[1] else None],
+        "benchmark": [{"date": _dt.datetime.utcfromtimestamp(ts / 1000).strftime("%Y-%m-%dT%H:%M:%S"),
+                       "equity": round(wallet * close / bench_rows[0][1], 2)} for ts, close in bench_rows],
+    }
 
 
 def _by_pair(trades: list[dict]) -> dict:

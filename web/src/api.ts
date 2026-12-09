@@ -310,6 +310,7 @@ export const dataApi = {
       body: JSON.stringify(body),
     }),
   job: (id: string) => request<DownloadJob>(`/api/datasets/jobs/${id}`),
+  jobs: () => request<DownloadJob[]>('/api/datasets/jobs'),
 }
 
 export type HistoryItem = {

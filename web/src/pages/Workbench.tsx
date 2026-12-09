@@ -102,6 +102,7 @@ export default function Workbench() {
   const r = job?.result
   const s = r?.summary
   const equity = r?.equity ?? []
+  const m = (r as any)?.metrics ?? null
   const trades = useMemo(() => {
     const list = [...(r?.trades ?? [])]
     // 开仓时间从早到晚；没开仓时间的用平仓时间兜底
@@ -130,6 +131,31 @@ export default function Workbench() {
     const ticks = Array.from({ length: 6 }, (_, i) => lo + ((hi - lo) * i) / 5)
     return { data: pts, x0: lo, x1: hi, ticks }
   }, [equity, job, start, end])
+
+  const benchSeries = useMemo(() => {
+    const rows = (m?.benchmark ?? []) as Array<{ date: string; equity: number }>
+    return rows.map((x) => ({ ts: Date.parse(x.date), bench: Number(x.equity) }))
+  }, [m])
+
+  const mergedSeries = useMemo(() => {
+    const eq = (equitySeries.data as any[]).filter((p) => Number.isFinite(p.ts))
+    if (!eq.length) return []
+    const bench = benchSeries.map((b) => ({ ts: b.ts, v: b.bench })).sort((a, b) => a.ts - b.ts)
+    const t0 = Math.min(eq[0].ts, bench.length ? bench[0].ts : eq[0].ts)
+    const t1 = Math.max(eq[eq.length - 1].ts, bench.length ? bench[bench.length - 1].ts : eq[eq.length - 1].ts)
+    const day = 86400_000
+    const out: Array<{ ts: number; equity?: number; bench?: number }> = []
+    let ei = 0
+    let lastEq: number | undefined
+    let bi = 0
+    for (let t = t0; t <= t1; t += day) {
+      while (ei < eq.length && eq[ei].ts <= t) { lastEq = eq[ei].equity; ei += 1 }
+      while (bi < bench.length && bench[bi].ts <= t) bi += 1
+      const b = bi > 0 ? bench[bi - 1].v : bench.length ? bench[0].v : undefined
+      out.push({ ts: t, equity: lastEq, bench: b })
+    }
+    return out
+  }, [equitySeries, benchSeries])
 
   const daily = useMemo(() => {
     if (!trades.length) return []
@@ -394,27 +420,38 @@ export default function Workbench() {
             <>
               <div className="jq-metrics">
                 {[
-                  ['策略收益', s ? `${s.net_pct}%` : '—', true],
-                  ['最终权益', s ? `${s.final_equity}` : '—', false],
-                  ['最大回撤', s ? `${s.max_drawdown_pct}%` : '—', false],
-                  ['胜率', s ? `${s.win_rate}%` : '—', false],
-                  ['盈亏比', s ? s.profit_factor : '—', false],
-                  ['交易笔数', s ? s.trades : '—', false],
-                  ['盈利笔数', s ? Math.round((s.win_rate / 100) * s.trades) : '—', false],
-                  ['亏损笔数', s ? s.trades - Math.round((s.win_rate / 100) * s.trades) : '—', false],
-                  ['参与币种', r ? `${r.pairs_traded ?? '—'} / ${r.pairs_tested ?? '—'}` : '—', false],
-                  ['分批数', s?.batches ?? '—', false],
-                ].map(([label, value, emphasize]) => (
-                  <div className="jq-metric" key={String(label)}>
+                  ['策略收益', s ? `${s.net_pct}%` : '—', 'pnl'],
+                  ['策略年化收益', m?.annual_return_pct != null ? `${m.annual_return_pct}%` : '—', 'pnl'],
+                  ['超额收益', m?.excess_return_pct != null ? `${m.excess_return_pct}%` : '—', 'pnl'],
+                  ['基准收益', m?.benchmark_return_pct != null ? `${m.benchmark_return_pct}%` : '—', ''],
+                  ['阿尔法', m?.alpha ?? '—', ''],
+                  ['贝塔', m?.beta ?? '—', ''],
+                  ['夏普比率', m?.sharpe ?? '—', ''],
+                  ['索提诺比率', m?.sortino ?? '—', ''],
+                  ['信息比率', m?.info_ratio ?? '—', ''],
+                  ['最大回撤', s ? `${s.max_drawdown_pct}%` : '—', 'up'],
+                  ['胜率', s ? `${s.win_rate}%` : '—', ''],
+                  ['盈亏比', s ? s.profit_factor : '—', ''],
+                  ['日均超额收益', m?.avg_excess_daily_pct != null ? `${m.avg_excess_daily_pct}%` : '—', ''],
+                  ['日胜率', m?.daily_win_pct != null ? `${m.daily_win_pct}%` : '—', ''],
+                  ['策略波动率', m?.volatility_pct != null ? `${m.volatility_pct}%` : '—', ''],
+                  ['基准波动率', m?.bench_volatility_pct != null ? `${m.bench_volatility_pct}%` : '—', ''],
+                  ['交易笔数', s ? s.trades : '—', ''],
+                  ['盈利 / 亏损', s ? `${Math.round((s.win_rate / 100) * s.trades)} / ${s.trades - Math.round((s.win_rate / 100) * s.trades)}` : '—', ''],
+                  ['最大回撤区间', m?.max_drawdown_span?.[0] ? `${m.max_drawdown_span[0]} → ${m.max_drawdown_span[1]}` : '—', 'small'],
+                  ['参与币种', r ? `${r.pairs_traded ?? '—'} / ${r.pairs_tested ?? '—'}` : '—', ''],
+                ].map(([label, value, tone]) => (
+                  <div className={`jq-metric ${tone === 'small' ? 'sm' : ''}`} key={String(label)}>
                     <span>{label}</span>
-                    <b className={emphasize ? pos(s?.net_pct ?? 0) : ''}>{String(value)}</b>
+                    <b className={tone === 'pnl' ? (String(value).startsWith('-') ? 'num-neg' : 'num-pos')
+                      : tone === 'up' ? 'num-neg' : ''}>{String(value)}</b>
                   </div>
                 ))}
               </div>
 
               <div className="jq-chartbar">
                 <span className="jq-chip on">全部</span>
-                <span className="jq-chip">策略收益</span>
+                <span className="jq-chip">基准 BTC</span>
                 <span className="jq-chip">每日盈亏</span>
                 <span className="jq-hint">
                   时间：{(job as any)?.request?.start || start} — {(job as any)?.request?.end || end}
@@ -424,7 +461,7 @@ export default function Workbench() {
 
               <div className="jq-chart">
                 <ResponsiveContainer width="100%" height={280}>
-                  <AreaChart data={equitySeries.data}>
+                  <ComposedChart data={mergedSeries}>
                     <defs>
                       <linearGradient id="jqEq" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="#3b82f6" stopOpacity={0.25} />
@@ -444,8 +481,11 @@ export default function Workbench() {
                     <Tooltip
                       contentStyle={{ background: '#fff', border: '1px solid #e3e6eb', fontSize: 12 }}
                       labelFormatter={(v: number) => new Date(v).toLocaleString('zh-CN', { hour12: false })} />
-                    <Area type="monotone" dataKey="equity" stroke="#3b82f6" strokeWidth={1.6} fill="url(#jqEq)" dot={false} />
-                  </AreaChart>
+                    <Area type="monotone" dataKey="equity" name="策略收益" stroke="#3b82f6" strokeWidth={1.6}
+                      fill="url(#jqEq)" dot={false} />
+                    <Line type="monotone" dataKey="bench" name="基准（BTC 买入持有）" stroke="#e08a3c"
+                      strokeWidth={1.4} dot={false} connectNulls />
+                  </ComposedChart>
                 </ResponsiveContainer>
               </div>
 

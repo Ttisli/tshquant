@@ -21,7 +21,7 @@ from .auth import UserStore, current_user
 from .config import get_settings
 from .data import load_local
 from .logs import ring, setup_logging
-from .datasets import BAR_MS, download as download_dataset
+from .datasets import BAR_MS, download as download_dataset, find_gaps, load_existing
 from .live import fetch_candles as live_candles
 from . import ft_backend
 from .ft_live import BotManager, load_keys as ft_live_load_keys
@@ -522,6 +522,35 @@ class DownloadRequest(BaseModel):
 
 DL_JOBS: dict[str, dict] = {}
 DL_LOCK = threading.Lock()
+DL_STATE = Path(__file__).resolve().parent.parent / "runtime" / "download_jobs.json"
+
+
+def _dl_save() -> None:
+    """任务状态写盘：后端重启不该让页面上的进度凭空消失。"""
+    try:
+        DL_STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = DL_STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(sorted(DL_JOBS.values(), key=lambda j: j.get("created", 0),
+                                         reverse=True)[:20], ensure_ascii=False))
+        tmp.replace(DL_STATE)
+    except Exception:                                  # noqa: BLE001
+        pass
+
+
+def _dl_load() -> None:
+    try:
+        for job in json.loads(DL_STATE.read_text()):
+            if job.get("status") in ("running", "queued"):
+                job["status"] = "interrupted"
+                job["progress"] = "任务被后端重启打断，重新提交即可续跑（已下载的数据不会丢）"
+            DL_JOBS[job["id"]] = job
+    except FileNotFoundError:
+        pass
+    except Exception:                                  # noqa: BLE001
+        log.warning("读取补数据任务状态失败", exc_info=True)
+
+
+_dl_load()
 
 
 def _run_download(job_id: str, req: DownloadRequest, user: str) -> None:
@@ -535,7 +564,14 @@ def _run_download(job_id: str, req: DownloadRequest, user: str) -> None:
     job["expected_per_pair"] = max(0, (e_ms - s_ms) // step)
     try:
         for i, pair in enumerate(req.pairs, 1):
-            job.update({"done_pairs": i - 1, "current": pair,
+            # 这一对到底要补多少根：先扫本地缺口，界面上的进度才有意义
+            try:
+                existing, _ = load_existing(settings.data_dir, pair, req.bar)
+                gaps_now = find_gaps(existing, s_ms, e_ms, step)
+                need = sum((b - a) // step for a, b in gaps_now) if existing is not None else job["expected_per_pair"]
+            except Exception:
+                need = job["expected_per_pair"]
+            job.update({"done_pairs": i - 1, "current": pair, "current_need": int(need),
                         "progress": f"{i}/{len(req.pairs)} {pair}"})
             log.info("补数据 %s %s~%s（%s/%s）", pair, req.start, req.end, i, len(req.pairs))
 
@@ -552,10 +588,13 @@ def _run_download(job_id: str, req: DownloadRequest, user: str) -> None:
             job["results"].append(res)
             job["added"] = int(sum(r.get("added") or 0 for r in job["results"]))
             job.update({"done_pairs": i, "current": None, "current_rows": 0})
+            _dl_save()
         job.update({"status": "done", "finished": time.time(), "progress": ""})
+        _dl_save()
         log.info("补数据任务 %s 完成，共新增 %s 根", job_id, job["added"])
     except Exception as exc:  # noqa: BLE001
         job.update({"status": "error", "error": str(exc)[:300], "finished": time.time()})
+        _dl_save()
         log.exception("补数据任务 %s 失败", job_id)
 
 
@@ -571,6 +610,7 @@ def dataset_download(req: DownloadRequest, user: str = Depends(current_user)) ->
                            "request": req.model_dump(), "results": [], "added": 0,
                            "total_pairs": len(req.pairs), "done_pairs": 0,
                            "created": time.time(), "progress": ""}
+        _dl_save()
         threading.Thread(target=_run_download, args=(job_id, req, user), daemon=True).start()
         return {"job_id": job_id, "status": "queued", "total_pairs": len(req.pairs)}
     finally:
@@ -750,6 +790,7 @@ def _history_add(job: dict, status: str) -> None:
         "max_open": req.get("max_open"),
         "finished": job.get("finished") or time.time(),
         "summary": (job.get("result") or {}).get("summary"),
+        "metrics": (job.get("result") or {}).get("metrics"),
         "error": job.get("error"),
     }
     result = job.get("result")

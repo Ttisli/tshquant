@@ -167,7 +167,7 @@ def _fetch(inst: str, bar: str, start_ms: int, end_ms: int, proxy: str,
     import pyarrow.parquet as pq
 
     step = BAR_MS.get(bar, 300_000)
-    workers = workers or int(os.environ.get("QLAB_DL_WORKERS", "8"))
+    workers = workers or int(os.environ.get("QLAB_DL_WORKERS", "4"))
     block = 3000 * step
     slices: list[tuple[int, int]] = []
     a = start_ms
@@ -239,10 +239,13 @@ def _fetch(inst: str, bar: str, start_ms: int, end_ms: int, proxy: str,
                 tries = 0
                 pages += 1
                 if not data:
+                    # 这里原来是每次退 300 根（25 小时），遇到晚上市的币（TRUMP、HYPE 这些）
+                    # 要从请求起点一路空退两年，一轮几百次请求，看起来就是卡死。
+                    # 改成一次退 30 天，连空 4 次就直接判定为「这段交易所没有数据」。
                     empty += 1
-                    if empty >= 3:               # 到 OKX 历史尽头
+                    if empty >= 4:
                         break
-                    cursor -= 300 * step
+                    cursor -= 8640 * step
                     continue
                 empty = 0
                 stamps = [int(x[0]) for x in data]
@@ -253,7 +256,7 @@ def _fetch(inst: str, bar: str, start_ms: int, end_ms: int, proxy: str,
                     state["kept"] += len(rows)
                     if len(state["pending"]) >= 5_000:
                         flush_locked()
-                    elif progress and state["kept"] - state["reported"] >= 2_000:
+                    elif progress and state["kept"] - state["reported"] >= 400:
                         state["reported"] = state["kept"]
                         progress(state["kept"])
                 if oldest <= s_a or oldest >= cursor:
@@ -321,6 +324,21 @@ def rebuild_derived(data_dir: Path, pair: str, from_bar: str = "5m",
     return rebuilt
 
 
+
+def _has_before(inst: str, bar: str, ts_ms: int, proxy: str) -> bool:
+    """交易所在这根之前还有没有数据：拿一页 300 根试试。空页说明是上市起点。"""
+    import httpx
+    for verify in (True, False):
+        try:
+            with httpx.Client(timeout=20, proxy=proxy or None, verify=verify,
+                              headers={"User-Agent": "qlab/0.3"}) as c:
+                r = c.get("https://www.okx.com/api/v5/market/history-candles",
+                          params={"instId": inst, "bar": bar, "after": ts_ms, "limit": 300})
+                return bool(r.json().get("data"))
+        except Exception:
+            continue
+    return True          # 探不出来就别乱截，按完整区间抓
+
 def download(pair: str, data_dir: Path, start_ms: int, end_ms: int, bar: str = "5m",
              proxy: str = "", workers: int | None = None, progress=None,
              derived: bool = True) -> dict:
@@ -341,6 +359,19 @@ def download(pair: str, data_dir: Path, start_ms: int, end_ms: int, bar: str = "
                 "start": _fmt(existing["date"].iloc[0].timestamp() * 1000),
                 "end": _fmt(existing["date"].iloc[-1].timestamp() * 1000),
                 "note": "该区间本地已有数据，无需下载"}
+
+    # 头缺口收敛：本地最早一根之前的区间（币还没上市）不必真从请求起点扫，
+    # 往前探一个月足够确认「交易所没有更早的数据」，否则晚上市的币要空扫几百个切片。
+    if existing is not None and len(existing):
+        first_ts = int(existing["date"].iloc[0].timestamp() * 1000)
+        head_cut = first_ts - 8640 * step          # 30 天
+        if any(a < head_cut for a, _ in gaps):
+            if _has_before(inst, bar, first_ts, proxy):
+                # 本地文件起点之前交易所还有数据（比如以前只下了 2025 年起），整段都要补
+                pass
+            else:
+                # 探到空页：这是上市起点，只往前探 30 天足够，别空扫几百个切片
+                gaps = [(max(a, head_cut), b) if a < head_cut else (a, b) for a, b in gaps]
 
     parts: list[Path] = []
     fetched = 0

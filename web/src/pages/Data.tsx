@@ -29,8 +29,16 @@ export default function Data() {
       setPairs(list)
       setPicked(list)
     }).catch(() => undefined)
+    // 先认本机记住的那个任务；它要是没了（后端重启会清空内存任务），就退回到服务端最新的任务
     const saved = localStorage.getItem(JOB_KEY)
-    if (saved) dataApi.job(saved).then(setJob).catch(() => localStorage.removeItem(JOB_KEY))
+    const adoptLatest = () =>
+      dataApi.jobs().then((list) => {
+        const running = (list as any[]).find((x) => x.status === 'running') || (list as any[])[0]
+        if (running) { setJob(running as any); setBusy(running.status === 'running') }
+      }).catch(() => undefined)
+    if (saved) {
+      dataApi.job(saved).then(setJob).catch(() => { localStorage.removeItem(JOB_KEY); adoptLatest() })
+    } else { adoptLatest() }
     return () => { if (timer.current) window.clearInterval(timer.current) }
   }, [])
 
@@ -46,7 +54,14 @@ export default function Data() {
         setJob(j)
         if (j.status === 'done') { load(); setBusy(false) }
         if (j.status === 'error') setBusy(false)
-      }).catch(() => undefined)
+      }).catch(() => {
+        // 任务在后端已经不存在（服务重启或任务被清空）：别再冻在上一次的进度上
+        dataApi.jobs().then((list) => {
+          const running = (list as any[]).find((x) => x.status === 'running')
+          if (running) { setJob(running as any); return }
+          setJob(null); setBusy(false); localStorage.removeItem(JOB_KEY)
+        }).catch(() => undefined)
+      })
     }, 1500)
   }, [job])
 
@@ -134,14 +149,15 @@ export default function Data() {
                 <span className="jq-sep">|</span>
                 <span>
                   {job.current} 已抓 {(job.current_rows ?? 0).toLocaleString()} 根
-                  {job.expected_per_pair ? ` / 区间约 ${job.expected_per_pair.toLocaleString()} 根` : ''}
+                  {(job as any).current_need
+                    ? ` / 这对要补 ${Number((job as any).current_need).toLocaleString()} 根` : ''}
                 </span>
               </>
             )}
             <span className="jq-sep">|</span>
             <span className="jq-hint">
-              {job.expected_per_pair && job.current_rows
-                ? `本币进度 ${Math.min(100, Math.round((job.current_rows / job.expected_per_pair) * 100))}%`
+              {(job as any).current_need && job.current_rows
+                ? `本币进度 ${Math.min(100, Math.round((job.current_rows / Number((job as any).current_need)) * 100))}%`
                 : ''}
             </span>
           </div>
