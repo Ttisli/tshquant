@@ -30,13 +30,31 @@ def fetch_candles(pair: str, limit: int = 240, bar: str = "5m", proxy: str = "",
     if hit and now - hit[0] < ttl:
         return {"pair": pair, "bars": hit[1], "source": "okx-live", "cached": True, "ts": int(hit[0])}
 
+    rows: list = []
     with httpx.Client(timeout=12, proxy=proxy or None, headers={"User-Agent": "qlab/0.2"}) as client:
+        first = min(limit, 300)
         r = client.get(f"{BASE}/api/v5/market/candles",
-                       params={"instId": inst, "bar": bar, "limit": str(min(limit, 300))})
+                       params={"instId": inst, "bar": bar, "limit": str(first)})
         data: Any = r.json()
-    if data.get("code") != "0":
-        raise RuntimeError(f"{data.get('code')}: {data.get('msg')}")
-    rows = data.get("data") or []
+        if data.get("code") != "0":
+            raise RuntimeError(f"{data.get('code')}: {data.get('msg')}")
+        rows = data.get("data") or []
+        # 不够就往回翻：history-candles 每页 100 根，最多翻到 limit
+        cursor = rows[-1][0] if rows else None
+        while cursor and len(rows) < limit:
+            try:
+                h = client.get(f"{BASE}/api/v5/market/history-candles",
+                               params={"instId": inst, "bar": bar, "after": cursor, "limit": "100"})
+                hj = h.json()
+                more = hj.get("data") or []
+            except Exception:
+                break
+            if not more:
+                break
+            rows.extend(more)
+            cursor = more[-1][0]
+            if len(more) < 100:
+                break
     bars = []
     for row in reversed(rows):  # OKX 返回倒序，转正序
         ts, o, h, l, c, v = row[0], row[1], row[2], row[3], row[4], row[5]

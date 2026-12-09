@@ -25,7 +25,7 @@ type IndKey = 'ma' | 'ema' | 'boll' | 'macd' | 'rsi' | 'kdj' | 'atr'
 
 const PANE: Record<IndKey, number> = { ma: 0, ema: 0, boll: 0, macd: 1, rsi: 2, kdj: 3, atr: 4 }
 
-export default function TVChart({ bars, height = 460 }: { bars: Bar[]; height?: number }) {
+export default function TVChart({ bars, height = 460, resetKey = '' }: { bars: Bar[]; height?: number; resetKey?: string }) {
   const box = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const seriesRef = useRef<Record<string, any>>({})
@@ -35,6 +35,7 @@ export default function TVChart({ bars, height = 460 }: { bars: Bar[]; height?: 
   })
   const toggle = (k: IndKey) => setOn((s) => ({ ...s, [k]: !s[k] }))
   const key = Object.entries(on).filter(([, v]) => v).map(([k]) => k).join(',')
+  const lastReset = useRef('')
 
   // 结构变化（开关指标）时重建图表：lightweight-charts 的 pane 不好中途增删
   useEffect(() => {
@@ -152,8 +153,12 @@ export default function TVChart({ bars, height = 460 }: { bars: Bar[]; height?: 
       const k = kdj(bars.map((b) => b.h), bars.map((b) => b.l), closes)
       put('k', k.k); put('d', k.d); put('j', k.j)
     }
-    chartRef.current?.timeScale().fitContent()
-  }, [bars, key])
+    // 只有换了交易对、周期、数据源才回到默认视野；定时刷新不动缩放
+    if (lastReset.current !== resetKey) {
+      lastReset.current = resetKey
+      chartRef.current?.timeScale().fitContent()
+    }
+  }, [bars, key, resetKey])
 
   const view = hover ?? bars[bars.length - 1]
   const chg = view ? ((view.c - view.o) / view.o) * 100 : 0

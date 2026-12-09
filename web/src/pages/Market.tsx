@@ -16,12 +16,19 @@ export default function Market({ pairs }: { pairs: string[] }) {
   const [error, setError] = useState<string | null>(null)
   const timer = useRef<number | null>(null)
 
-  const load = async () => {
+  // full=true 时按当前 limit 拉满历史；定时刷新只取最近 300 根并接到已有序列尾部
+  const load = async (full = false) => {
     try {
+      const q = full ? limit : Math.min(limit, 300)
       const r = await request<{ pair: string; bars: Bar[]; source: string; warning?: string }>(
-        `/api/candles?pair=${encodeURIComponent(pair)}&limit=${limit}&source=${source}&bar=${bar}`,
+        `/api/candles?pair=${encodeURIComponent(pair)}&limit=${q}&source=${source}&bar=${bar}`,
       )
-      setBars(r.bars)
+      setBars((prev) => {
+        if (full || !prev.length) return r.bars
+        const firstNew = r.bars.length ? r.bars[0].t : ''
+        const kept = prev.filter((b) => b.t < firstNew)
+        return [...kept, ...r.bars]
+      })
       setMeta({ source: r.source, warning: r.warning })
       setUpdated(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
       setError(null)
@@ -31,9 +38,9 @@ export default function Market({ pairs }: { pairs: string[] }) {
   }
 
   useEffect(() => {
-    load()
+    load(true)
     if (timer.current) window.clearInterval(timer.current)
-    if (auto) timer.current = window.setInterval(load, 5000)
+    if (auto) timer.current = window.setInterval(() => load(false), 5000)
     return () => { if (timer.current) window.clearInterval(timer.current) }
   }, [pair, limit, source, auto, bar])
 
@@ -57,8 +64,9 @@ export default function Market({ pairs }: { pairs: string[] }) {
             <option value="1d">日线</option>
           </select>
           <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-            <option value={150}>150根</option>
             <option value={300}>300根</option>
+            <option value={800}>800根</option>
+            <option value={1500}>1500根</option>
           </select>
           <select value={source} onChange={(e) => setSource(e.target.value as 'live' | 'local')}>
             <option value="live">OKX 实时</option>
@@ -67,12 +75,12 @@ export default function Market({ pairs }: { pairs: string[] }) {
           <button className={auto ? '' : 'ghost'} onClick={() => setAuto(!auto)}>
             {auto ? '自动刷新中' : '已暂停'}
           </button>
-          <button className="ghost" onClick={load}>刷新</button>
+          <button className="ghost" onClick={() => load(true)}>刷新</button>
         </div>
       </div>
       {error && <div className="error">{error}</div>}
       {meta?.warning && <div className="toast">实时接口异常，已回落本地：{meta.warning}</div>}
-      <TVChart bars={bars} height={470} />
+      <TVChart bars={bars} height={470} resetKey={`${pair}|${bar}|${source}|${limit}`} />
     </section>
   )
 }
