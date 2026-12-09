@@ -12,6 +12,11 @@ if command -v systemctl > /dev/null 2>&1; then
   fi
 fi
 
+# 0.5) Cloudflare 隧道（qlab.trissky.top 的入口）
+if command -v systemctl > /dev/null 2>&1; then
+  systemctl is-active --quiet qlab-tunnel || systemctl start qlab-tunnel 2>/dev/null
+fi
+
 # 1) 网关和网页交给 systemd 托管，这里只做兜底（systemd 不可用时才手动起）
 if command -v systemctl > /dev/null 2>&1 && systemctl list-unit-files | grep -q qlab-web.service; then
   systemctl is-active --quiet qlab-gateway || systemctl start qlab-gateway 2>/dev/null
