@@ -233,18 +233,21 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 [{"pnl": round(float(t.get("profit_abs") or 0), 2),
                   "exit_ts": t.get("close_timestamp") or t.get("open_timestamp"),
                   "entry_ts": t.get("open_timestamp")} for t in trades], wallet),
-            "trades": [
-                {
-                    "pair": t.get("pair"),
-                    "side": "short" if t.get("is_short") else "long",
-                    "entry_price": t.get("open_rate"), "exit_price": t.get("close_rate"),
-                    "pnl": round(float(t.get("profit_abs") or 0), 2),
-                    "reason": t.get("exit_reason"),
-                    "entry_ts": t.get("open_timestamp"), "exit_ts": t.get("close_timestamp"),
-                    "entry_date": t.get("open_date"), "exit_date": t.get("close_date"),
-                }
-                for t in trades
-            ],
+            "trades": sorted(
+                [
+                    {
+                        "pair": t.get("pair"),
+                        "side": "short" if t.get("is_short") else "long",
+                        "entry_price": t.get("open_rate"), "exit_price": t.get("close_rate"),
+                        "pnl": round(float(t.get("profit_abs") or 0), 2),
+                        "reason": t.get("exit_reason"),
+                        "entry_ts": t.get("open_timestamp"), "exit_ts": t.get("close_timestamp"),
+                        "entry_date": t.get("open_date"), "exit_date": t.get("close_date"),
+                    }
+                    for t in trades
+                ],
+                key=lambda x: int(x.get("entry_ts") or x.get("exit_ts") or 0),
+            ),
             "by_pair": by_pair_map,
             "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-20000:],
         }
@@ -296,7 +299,7 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
             "note": "分批执行后合并；回撤取各批最大值，属保守估计",
         },
         "equity": merged_curve,
-        "trades": trades,
+        "trades": sorted(trades, key=lambda x: int(x.get("entry_ts") or x.get("exit_ts") or 0)),
         "by_pair": dict(sorted(by_pair.items(), key=lambda kv: kv[1]["pnl"], reverse=True)),
         "pairs_tested": len(pairs),
         "pairs_traded": len(by_pair),

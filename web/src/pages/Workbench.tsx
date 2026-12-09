@@ -102,7 +102,12 @@ export default function Workbench() {
   const r = job?.result
   const s = r?.summary
   const equity = r?.equity ?? []
-  const trades = r?.trades ?? []
+  const trades = useMemo(() => {
+    const list = [...(r?.trades ?? [])]
+    // 开仓时间从早到晚；没开仓时间的用平仓时间兜底
+    return list.sort((a: any, b: any) =>
+      Number(a.entry_ts ?? a.exit_ts ?? 0) - Number(b.entry_ts ?? b.exit_ts ?? 0))
+  }, [r?.trades])
   const running = job?.status === 'queued' || job?.status === 'running'
 
   // 曲线横轴用时间戳，并补到回测区间首尾，避免"看起来只到最后一笔成交那天"
@@ -131,7 +136,7 @@ export default function Workbench() {
     const map = new Map<string, number>()
     trades.forEach((t: any) => {
       const ts = Number(t.exit_ts ?? 0)
-      const d = ts ? new Date(ts).toISOString().slice(0, 10) : '—'
+      const d = ts ? new Date(ts).toLocaleDateString('sv-SE') : '—'
       map.set(d, (map.get(d) ?? 0) + Number(t.pnl ?? 0))
     })
     return [...map.entries()].sort().map(([date, pnl]) => ({ date, pnl: Math.round(pnl * 100) / 100 }))
@@ -141,10 +146,13 @@ export default function Workbench() {
     if (!groupDay) return null
     const map = new Map<string, any[]>()
     trades.forEach((t: any) => {
-      const d = t.exit_ts ? new Date(Number(t.exit_ts)).toISOString().slice(0, 10) : '—'
+      const ts = t.entry_ts ?? t.exit_ts
+      const d = ts
+        ? new Date(Number(ts)).toLocaleDateString('sv-SE')   // 本地时区，yyyy-mm-dd
+        : '—'
       map.set(d, [...(map.get(d) ?? []), t])
     })
-    return [...map.entries()].sort()
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
   }, [trades, groupDay])
 
   async function saveCode() {
@@ -201,7 +209,7 @@ export default function Workbench() {
     } catch (e) { setMsg(String(e instanceof Error ? e.message : e)) }
   }
 
-  const pos = (v: number) => (v >= 0 ? 'num-pos' : 'num-neg')
+  const pos = (v: number) => (v === 0 ? 'num-flat' : v > 0 ? 'num-pos' : 'num-neg')
 
   return (
     <div className="jq">
@@ -254,27 +262,29 @@ export default function Workbench() {
           <label>结束 <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
           <label>本金
             <input className="num" type="number" min={100} step={100} value={wallet}
-              onChange={(e) => setWallet(Number(e.target.value))} style={{ width: 96 }} />U
+              onChange={(e) => setWallet(Number(e.target.value))} style={{ width: 96 }} />USDT
           </label>
           <label>每笔
             <input className="num" type="number" min={10} step={10} value={stake}
-              onChange={(e) => setStake(Number(e.target.value))} style={{ width: 80 }} />U
+              onChange={(e) => setStake(Number(e.target.value))} style={{ width: 80 }} />USDT
           </label>
           <label>最多持仓
             <input className="num" type="number" min={1} max={30} value={maxOpen}
               onChange={(e) => setMaxOpen(Number(e.target.value))} style={{ width: 64 }} />
           </label>
         </span>
-        <span className="jq-sep">|</span>
-        <span>
-          状态：{job?.status === 'running' ? (job.paused ? '⏸ 已暂停' : '⏳ 回测中…')
-            : job?.status === 'queued' ? `排队中…${job.queue_ahead ? `（前面还有 ${job.queue_ahead} 个）` : ''}`
-            : job?.status === 'done' ? '✅ 回测完成'
-            : job?.status === 'canceled' ? '⏹ 已取消'
-            : job?.status === 'error' ? '❌ 回测失败' : '未运行'}
+        <span className="jq-sep" />
+        <span className="stat-line">状态
+          <span className={`chip ${job?.status === 'running' ? 'chip-on' : job?.status === 'error' ? 'chip-off' : ''}`}>
+            {job?.status === 'running' ? (job.paused ? '已暂停' : '回测中')
+              : job?.status === 'queued' ? `排队中${job.queue_ahead ? `（前 ${job.queue_ahead} 个）` : ''}`
+              : job?.status === 'done' ? '已完成'
+              : job?.status === 'canceled' ? '已取消'
+              : job?.status === 'error' ? '失败' : '未运行'}
+          </span>
         </span>
-        <span className="jq-sep">|</span>
-        <span>币种：{selected.length} 个</span>
+        <span className="jq-sep" />
+        <span className="stat-line">币种 <b>{selected.length}</b> 个</span>
         <div className="jq-actions">
           <button className="jqbtn primary" onClick={run} disabled={running || !selected.length || start >= end}>
             {running ? '运行中…' : '运行回测'}
@@ -487,7 +497,7 @@ export default function Workbench() {
 
           {tab === 'detail' && section === 'daily' && (
             <table className="jq-table">
-              <thead><tr><th>日期</th><th>盈亏 U</th></tr></thead>
+              <thead><tr><th>日期</th><th>盈亏（USDT）</th></tr></thead>
               <tbody>
                 {daily.map((d) => (
                   <tr key={d.date}><td>{d.date}</td><td className={pos(d.pnl)}>{d.pnl.toFixed(2)}</td></tr>
@@ -499,7 +509,7 @@ export default function Workbench() {
 
           {tab === 'detail' && section === 'perf' && (
             <table className="jq-table">
-              <thead><tr><th>币种</th><th>笔数</th><th>盈亏 U</th></tr></thead>
+              <thead><tr><th>币种</th><th>笔数</th><th>盈亏（USDT）</th></tr></thead>
               <tbody>
                 {Object.values(r?.by_pair ?? {}).map((v: any) => (
                   <tr key={v.pair}><td>{String(v.pair).replace(':USDT', '')}</td><td>{v.trades}</td><td className={pos(v.pnl)}>{v.pnl.toFixed(2)}</td></tr>

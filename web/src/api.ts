@@ -158,8 +158,6 @@ export const api = {
     if (!res.ok) throw new Error((await res.json()).detail ?? '上传失败')
     return res.json()
   },
-  backtest: (body: Record<string, unknown>) =>
-    request<BacktestResp>('/api/backtest', { method: 'POST', body: JSON.stringify(body) }),
 }
 
 export function wsUrl(): string {
@@ -216,10 +214,37 @@ export type BotEvent = {
 
 export type BotStrategy = { class: string; file: string; timeframe: string; bytes: number; scope: string }
 
+export type WsPairState = {
+  last_ts: number
+  bars: number
+  lag_ms_median: number | null
+  lag_ms_p90: number | null
+  lag_ms_max: number | null
+  lags: number[]
+  backfilled: number
+}
+
+export type WsBar = { ts: number; n: number; median_ms: number; max_ms: number }
+
+export type WsState = {
+  connected?: boolean
+  uptime_s?: number
+  reconnects?: number
+  messages?: number
+  last_msg_age_s?: number | null
+  pairs?: Record<string, WsPairState>
+  history?: WsBar[]
+  bar_ms?: number
+  server_ms?: number
+  updated?: string | null
+  note?: string
+}
+
 export const botApi = {
   screenPairs: (body: Record<string, unknown>) =>
     request<ScreenResult>('/api/pairs/screen', { method: 'POST', body: JSON.stringify(body) }),
   status: () => request<BotSnapshot>('/api/bot'),
+  wsState: () => request<WsState>('/api/bot/ws'),
   strategies: () =>
     request<{ items: BotStrategy[]; current: string | null; running: boolean }>('/api/bot/strategies'),
   start: (body: {

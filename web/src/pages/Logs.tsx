@@ -43,7 +43,7 @@ export default function Logs({ live }: { live: LogLine[] }) {
           </select>
         </div>
       </div>
-      <div className="logbox" ref={boxRef}>
+      <div className="log-wrap"><div className="logbox" ref={boxRef}>
         {filtered.map((l, i) => (
           <div className={`logline ${l.level.toLowerCase()}`} key={i}>
             <span className="logts">{l.ts}</span>
@@ -52,7 +52,7 @@ export default function Logs({ live }: { live: LogLine[] }) {
           </div>
         ))}
         {!filtered.length && <div className="empty">暂无日志</div>}
-      </div>
+      </div></div>
     </section>
   )
 }

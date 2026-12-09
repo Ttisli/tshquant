@@ -85,18 +85,18 @@ export default function Strategies() {
             <h2>我的 freqtrade 策略</h2>
             <p className="muted">新建或上传的策略都存在你自己的目录，回测和实盘用的是同一份代码。私有策略只在服务器本机保存，不进仓库。</p>
           </div>
-          <div className="row">
+          <div className="head-actions">
             <input placeholder="新策略名，如 MY_EMA" value={newName}
-              onChange={(e) => setNewName(e.target.value)} style={{ width: '100%', maxWidth: 190 }} />
-            <button onClick={create}>新建策略</button>
-            <label className="upload">
-              上传策略
+              onChange={(e) => setNewName(e.target.value)} />
+            <button className="jqbtn primary" onClick={create}>新建策略</button>
+            <label className="upload jqbtn">
+              上传 .py 文件
               <input type="file" accept=".py" onChange={(e) => e.target.files && upload(e.target.files[0])} />
             </label>
           </div>
         </div>
-        <table>
-          <thead><tr><th>策略类</th><th>文件</th><th>周期</th><th>大小</th><th></th></tr></thead>
+        <table className="jq-table">
+          <thead><tr><th>策略类</th><th>文件</th><th>周期</th><th>大小</th><th className="act">操作</th></tr></thead>
           <tbody>
             {[...privateList.map((s) => ({ ...s, scope: '私有', key: 'private' })),
               ...mineList.map((s) => ({ ...s, scope: '上传', key: 'mine' }))].map((s) => (
@@ -105,11 +105,11 @@ export default function Strategies() {
                   {s.class === active && <span className="pill on">{running ? '实盘运行中' : '已选择'}</span>}</td>
                 <td>{s.file}</td>
                 <td>{s.timeframe}</td>
-                <td>{s.bytes} B</td>
-                <td><button className="ghost small" onClick={() => openEditor(s.key, s.file)}>编辑源码</button></td>
+                <td className="mono">{s.bytes} B</td>
+                <td className="act"><button className="ghost small" onClick={() => openEditor(s.key, s.file)}>编辑源码</button></td>
               </tr>
             ))}
-            {!privateList.length && !mineList.length && <tr><td colSpan={4} className="empty">还没有策略文件</td></tr>}
+            {!privateList.length && !mineList.length && <tr><td colSpan={5} className="empty">还没有策略文件</td></tr>}
           </tbody>
         </table>
       </section>
@@ -118,8 +118,8 @@ export default function Strategies() {
           <div className="panel-head">
             <h2>源码编辑 · {editing.name} {dirty && <span className="pill">未保存</span>}</h2>
             <div className="row">
-              <button className="ghost" onClick={() => { setEditing(null); setDirty(false) }}>关闭</button>
-              <button onClick={saveCode}>保存</button>
+              <button className="jqbtn" onClick={() => { setEditing(null); setDirty(false) }}>关闭</button>
+              <button className="jqbtn primary" onClick={saveCode}>保存</button>
             </div>
           </div>
           <p className="muted">保存前会做语法编译检查，语法错会直接拒绝并告诉你哪一行；保存后网页回测立即用新代码。</p>

@@ -27,12 +27,12 @@ function PasswordForm() {
   }
   return (
     <section className="panel">
-      <h2>修改密码</h2>
+      <div className="panel-head"><h2>修改密码</h2></div>
       {msg && <div className="toast">{msg}</div>}
-      <form className="row" onSubmit={submit}>
+      <form className="row form-inline" onSubmit={submit}>
         <input type="password" placeholder="原密码" value={oldPwd} onChange={(e) => setOld(e.target.value)} required />
         <input type="password" placeholder="新密码（至少6位）" value={newPwd} onChange={(e) => setNew(e.target.value)} required minLength={6} />
-        <button>保存新密码</button>
+        <button className="jqbtn primary">保存新密码</button>
       </form>
     </section>
   )
@@ -90,9 +90,14 @@ export default function Settings() {
       {msg && <div className="toast">{msg}</div>}
       <PasswordForm />
       <section className="panel">
-        <div className="panel-head"><h2>桥接 / 交易所</h2><button onClick={save}>保存并生效</button></div>
-        <p className="muted">密钥保存后只回显后四位，留空或保持 ****** 表示不修改。每笔保证金、持仓数、策略参数都在「交易机器人」页和策略源码里改，这里只配交易所连接。</p>
-        {render(BROKER)}
+        <div className="panel-head"><h2>桥接 / 交易所</h2>
+          <button className="jqbtn primary" onClick={save}>保存并生效</button></div>
+        <div className="panel-body">
+          <p className="muted" style={{ margin: '0 0 14px' }}>
+            密钥保存后只回显后四位，留空或保持 ****** 表示不修改。每笔保证金、持仓数、策略参数都在「交易机器人」页和策略源码里改，这里只配交易所连接。
+          </p>
+          {render(BROKER)}
+        </div>
       </section>
     </>
   )

@@ -101,6 +101,8 @@ echo $QLAB_FREQTRADE_BIN     # 默认 /usr/local/bin/freqtrade
 - 列：`date, open, high, low, close, volume`
 - 补数据：只抓缺口（头、尾、中间断档），合并去重后原子写入；多缺口各用独立临时文件
 - 交易所限制：OKX 5 分钟历史大约能追到 2023 年初，更早取不到；币种上市前的区间会提示「交易所没有数据」
+- 实时哨兵：`qlab-ws` 用 WebSocket 订阅 18 个币的 `candle5m` / `candle1H`，收盘后 0.4 到 1.3 秒拿到已确认 K 线，
+  落盘到 `runtime/ws_data/<PAIR>_<bar>.jsonl`；断线重连后按 `runtime/ws_state.json` 里的 `last_ts` 用 REST 补洞
 
 ## 交易机器人
 
@@ -110,9 +112,10 @@ echo $QLAB_FREQTRADE_BIN     # 默认 /usr/local/bin/freqtrade
 | 策略 | 网页下拉选择，私有目录或本人上传目录，`can_short` 由策略决定 |
 | 状态读取 | freqtrade REST（`127.0.0.1:8099`）+ 本地 sqlite，网页只做展示 |
 | 启停 | 网页按钮；停止会写「停止标记」，服务重启不会把它自动拉起来 |
-| 常驻 | 进程脱离网页会话；`runtime/bot_desired.json` 记录期望状态，守护脚本据此恢复 |
-| 流水 | 每次轮询比对 freqtrade 成交，新开仓/新平仓各记一条到 `runtime/bot_events.jsonl` |
+| 常驻 | 以独立 systemd 单元 `qlab-bot` 运行（`systemd-run`），重启网页服务不影响机器人；`runtime/bot_desired.json` 记录期望状态，守护脚本据此恢复 |
+| 流水 | `qlab-notify` 每秒读一次成交（`/status` 拿持仓 + `/trades` 拿已平仓），新开仓/平仓 1 秒内落 `runtime/bot_events.jsonl` 和 `runtime/push_queue.jsonl`，网页与微信推送共用这份流水 |
 | 币池 | 启动前按交易所实际合约过滤，模拟盘缺失的合约会直接剔除并记一行日志 |
+| 行情时效 | `process_throttle_secs=2`，网关复用长连接 + 代理只走两个低延迟节点，收盘后 1 到 6 秒（中位 2 秒）拿到新 K 线 |
 
 ## 回测
 
@@ -163,17 +166,21 @@ echo $QLAB_FREQTRADE_BIN     # 默认 /usr/local/bin/freqtrade
 
 ## 运维
 
-生产环境用两个 systemd 服务加一条 cron：
+生产环境用四个 systemd 服务加一条 cron：
 
 ```ini
 # /etc/systemd/system/qlab-gateway.service  → python3 -m qlab.okx_gateway   Restart=always
 # /etc/systemd/system/qlab-web.service      → uvicorn qlab.api:app :8000    Restart=always
-*/2 * * * * /root/quant/qlab/supervise.sh    # 检查网关/网页/代理；机器人按期望状态恢复
+# /etc/systemd/system/qlab-ws.service       → python3 -m qlab.ws_sentinel     Restart=always
+# /etc/systemd/system/qlab-notify.service   → python3 -m qlab.notify          Restart=always
+*/2 * * * * /root/quant/qlab/supervise.sh    # 检查网关/网页/哨兵/推送/代理；机器人按期望状态恢复
 ```
 
-- 机器人不交给 systemd 直接跑，因为策略和币池是网页上选的；`supervise.sh` 读
-  `runtime/bot_desired.json`，只有期望状态是 `running` 且进程不存在时才拉起
-- 日志：`qlab_server.log`（后端）、`qlab_gateway.log`（网关）、`runtime/bot.log`（机器人）
+- 机器人用 `systemd-run --unit=qlab-bot` 起成临时单元：策略和币池仍是网页上选，但不挂在网页进程的 cgroup 里，
+  重启网页、重载后端都不会连带杀掉它；`supervise.sh` 读 `runtime/bot_desired.json`，
+  只有期望状态是 `running` 且进程不存在时才拉起，点停止后不会违反意愿硬拉
+- 日志：`qlab_server.log`（后端）、`qlab_gateway.log`（网关）、`qlab_ws.log`（哨兵）、
+  `qlab_notify.log`（推送）、`runtime/bot.log`（机器人）
 - 曾经踩过的坑：进程挂在桌面环境/会话下时，会话被重启会连带杀掉全部子进程（cgroup 级），
   所以网关和网页交给 systemd 托管，机器人交给 cron 守护
 
@@ -193,6 +200,10 @@ CI（`.github/workflows/ci.yml`）跑后端 pytest + ruff 和前端构建。
 - 期货回测未接资金费率，空单的资金费成本没有计入
 - OKX 模拟盘只开放约 195 个永续，实盘 559 个；部分币种只能在实盘交易
 - 5 分钟历史深度受交易所限制（约 2023 年起）
+- 微信推送要经过 agent，本机桥没有给外部进程的发送接口，所以成交事件 1 秒内发现、落盘，
+  实际推到你手机的最快间隔是 1 分钟（定时任务取队列发送），不是秒级
+- 延迟口径：信号按 5 分钟收盘算，收盘到下单 2 秒左右（哨兵 0.4 到 1.3 秒，freqtrade 那条路 1 到 6 秒）；
+  本机到 OKX 全流量走代理，热连接单次往返 130 到 200ms，做不到毫秒级
 
 ## License
 

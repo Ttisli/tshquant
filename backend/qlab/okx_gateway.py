@@ -40,9 +40,21 @@ def _cacheable(method: str, path: str) -> bool:
     return method == "GET" and (path.startswith("/api/v5/market/") or path.startswith("/api/v5/public/"))
 
 
+_CLIENTS: dict[bool, httpx.Client] = {}
+_CLIENT_LOCK = threading.Lock()
+
+
 def _client(verify: bool) -> httpx.Client:
-    return httpx.Client(timeout=30, proxy=PROXY or None, verify=verify, trust_env=False,
-                        follow_redirects=True)
+    """复用长连接：每次新建客户端都要重新握一次 TLS，经代理时那是 0.5 到 6 秒的开销。"""
+    with _CLIENT_LOCK:
+        client = _CLIENTS.get(verify)
+        if client is None:
+            client = httpx.Client(timeout=30, proxy=PROXY or None, verify=verify, trust_env=False,
+                                  follow_redirects=True,
+                                  limits=httpx.Limits(max_connections=32, max_keepalive_connections=32,
+                                                      keepalive_expiry=90))
+            _CLIENTS[verify] = client
+        return client
 
 
 def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[int, bytes, str]:
@@ -59,8 +71,7 @@ def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[
         verify = attempt < RETRIES - 2        # 最后两次退到不校验证书（代理会错签）
         with SEM:
             try:
-                with _client(verify) as client:
-                    resp = client.request(method, UPSTREAM + path, headers=headers, content=body)
+                resp = _client(verify).request(method, UPSTREAM + path, headers=headers, content=body)
                 payload = resp.content
                 # OKX 用 HTTP 200 + code 字段表达错误；网络类错误码也重试一次
                 if resp.status_code == 200 and payload:

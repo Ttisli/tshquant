@@ -74,7 +74,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand">QuantLab</div>
         <nav className="topnav">
-          <span>量化研究平台</span><span>策略回测</span><span>实盘监控</span><span>数据字典</span>
+          <span className="nav-on">量化交易终端</span>
         </nav>
         <div className="spacer" />
         <span className={bot?.running ? 'pill on' : 'pill'}

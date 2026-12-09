@@ -27,6 +27,7 @@ CONFIG_FALLBACK = Path("/root/quant/freqtrade/config_fut10_live.json")   # 老�
 RUNTIME = Path(__file__).resolve().parent.parent / "runtime"
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 GATEWAY = f"http://127.0.0.1:{os.environ.get('QLAB_OKX_GATEWAY_PORT', '8123')}"
+BOT_UNIT = os.environ.get("QLAB_BOT_UNIT", "qlab-bot")   # 独立 systemd 单元，重启网页不牵连机器人
 CONFIG_PATH = RUNTIME / "bot_config.json"
 DB_PATH = RUNTIME / "bot_trades.sqlite"
 LOG_PATH = RUNTIME / "bot.log"
@@ -38,6 +39,31 @@ API_USER = "qlab"
 API_PASSWORD = "qlab-bot-local"
 
 log = logging.getLogger("qlab.bot")
+
+
+
+def _systemd_available() -> bool:
+    """能不能用 systemd-run 起独立单元：有 systemd-run 且 systemd 真的在跑。"""
+    import shutil
+    return bool(shutil.which("systemd-run")) and Path("/run/systemd/system").exists()
+
+
+def _unit_pid() -> int | None:
+    try:
+        out = subprocess.run(["systemctl", "show", BOT_UNIT, "-p", "MainPID", "--value"],
+                             capture_output=True, text=True, timeout=3).stdout.strip()
+        return int(out) if out.isdigit() and int(out) > 0 else None
+    except Exception:
+        return None
+
+
+def _unit_active() -> bool:
+    try:
+        r = subprocess.run(["systemctl", "is-active", BOT_UNIT],
+                           capture_output=True, text=True, timeout=3)
+        return r.stdout.strip() == "active"
+    except Exception:
+        return False
 
 
 def ensure_gateway() -> bool:
@@ -184,7 +210,7 @@ def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool
         "bot_name": "qlab-bot",
         "initial_state": "running",
         "force_entry_enable": False,
-        "internals": {"process_throttle_secs": 5},
+        "internals": {"process_throttle_secs": 2},   # 2 秒一跳：收盘后尽快抓新 K 线（拉取仍按 5m 缓存门控）
     }
     RUNTIME.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(json.dumps(conf, ensure_ascii=False, indent=1))
@@ -269,7 +295,12 @@ class BotManager:
         return str(value)[:19].replace("T", " ")
 
     def sync_events(self) -> None:
-        """从 freqtrade 拉成交，新开仓/新平仓各记一条，写进 jsonl 永久保存。"""
+        """从 freqtrade 拉成交，新开仓/新平仓各记一条，写进 jsonl 永久保存。
+
+        推送守护（qlab.notify）也在往同一个文件写，所以这里先按磁盘重新同步一次已见记录，
+        否则两边会各写一条同样的成交。
+        """
+        self._load_known()
         data = self._api("/api/v1/trades?limit=500")
         if not data:
             return
@@ -384,10 +415,30 @@ class BotManager:
                 env.setdefault("HTTP_PROXY", PROXY)
                 env.setdefault("HTTPS_PROXY", PROXY)
             # 不截断日志：freqtrade 用追加方式写，保留历史才能翻页
-            out = open(RUNTIME / "bot_stdout.log", "ab", buffering=0)
-            self.proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env,
-                                         start_new_session=True)
-            self.pid = self.proc.pid
+            if _systemd_available():
+                # 交给 systemd-run 起一个独立单元：网页服务怎么重启都不影响它
+                outlog = RUNTIME / "bot_stdout.log"
+                launch = ["systemd-run", f"--unit={BOT_UNIT}", "--collect",
+                          "--property=Restart=no",
+                          f"--property=StandardOutput=append:{outlog}",
+                          f"--property=StandardError=append:{outlog}",
+                          f"--working-directory={BACKEND_DIR}"]
+                for key in ("PATH", "HTTP_PROXY", "HTTPS_PROXY", "PYTHONUNBUFFERED"):
+                    if env.get(key):
+                        launch.append(f"--setenv={key}={env[key]}")
+                subprocess.run(launch + cmd, check=True, capture_output=True, timeout=20)
+                self.proc = None
+                for _ in range(20):
+                    self.pid = _unit_pid()
+                    if self.pid:
+                        break
+                    time.sleep(0.2)
+                log.info("机器人以独立单元 %s 启动 pid=%s（重启网页不影响）", BOT_UNIT, self.pid)
+            else:
+                out = open(RUNTIME / "bot_stdout.log", "ab", buffering=0)
+                self.proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env,
+                                             start_new_session=True)
+                self.pid = self.proc.pid
             self._token = None
             if STOP_FLAG.exists():        # 用户重新启动：撤销停止标记，允许后续接管
                 STOP_FLAG.unlink()
@@ -397,15 +448,38 @@ class BotManager:
                                           ensure_ascii=False, indent=1))
             self.info = {"strategy": strategy, "strategy_path": str(strategy_path),
                          "pairs": pairs, "stake": stake, "max_open": max_open,
-                         "dry_run": dry_run, "started": time.time(), "pid": self.proc.pid,
+                         "dry_run": dry_run, "started": time.time(), "pid": self.pid,
                          "dropped": dropped,
                          "config": str(cfg), "mode": "dry_run" if dry_run else "okx_demo"}
             log.info("机器人启动 %s（%s，%s 个币，每笔 %sU）pid=%s", strategy,
-                     self.info["mode"], len(pairs), stake, self.proc.pid)
+                     self.info["mode"], len(pairs), stake, self.pid)
             return self.info
+
+    def _stop_unit(self) -> bool:
+        """停 systemd 单元；不是单元起的就返回 False 走 pid 路径。"""
+        if not _unit_active():
+            return False
+        try:
+            subprocess.run(["systemctl", "stop", BOT_UNIT], capture_output=True, timeout=30)
+            for _ in range(40):
+                if not _unit_active():
+                    break
+                time.sleep(0.5)
+            self.proc = None
+            self.pid = None
+            return True
+        except Exception as exc:                      # noqa: BLE001
+            log.warning("停止单元 %s 失败：%s", BOT_UNIT, exc)
+            return False
 
     def stop(self) -> dict:
         with self.lock:
+            if self._stop_unit():
+                STOP_FLAG.parent.mkdir(parents=True, exist_ok=True)
+                STOP_FLAG.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
+                DESIRED.write_text(json.dumps({"state": "stopped"}, ensure_ascii=False))
+                log.info("机器人已停止（系统单元 %s）", BOT_UNIT)
+                return {"stopped": True, "unit": BOT_UNIT}
             if not self.running():
                 self.proc = None
                 self.pid = None
@@ -424,6 +498,8 @@ class BotManager:
                 self.pid = None
                 STOP_FLAG.parent.mkdir(parents=True, exist_ok=True)
                 STOP_FLAG.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
+                # 接管来的进程也要写期望状态，否则守护脚本会以为是意外退出，两分钟内又拉起来
+                DESIRED.write_text(json.dumps({"state": "stopped"}, ensure_ascii=False))
                 log.info("机器人已停止 pid=%s（接管进程）", pid)
                 return {"stopped": True, "pid": pid}
             pid = self.proc.pid
@@ -440,6 +516,12 @@ class BotManager:
             return {"stopped": True, "pid": pid}
 
     def running(self) -> bool:
+        if _unit_active():
+            pid = _unit_pid()
+            if pid:
+                self.pid = pid
+                self.proc = None
+            return True
         if self.proc is not None:
             return self.proc.poll() is None
         if self.pid:

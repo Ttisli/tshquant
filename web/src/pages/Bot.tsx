@@ -1,7 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, botApi, type BotSnapshot, type BotStrategy } from '../api'
+import { api, botApi, type BotSnapshot, type BotStrategy, type WsState } from '../api'
 
 const JOB_KEY = 'qlab_bot_state'
+
+function wsLagText(ws: WsState | null): string {
+  const last = (ws?.history ?? []).slice(-1)[0]
+  if (last) return `${last.median_ms} / ${last.max_ms} ms`
+  const items = Object.values(ws?.pairs ?? {})
+  const med = items.map((p) => p.lag_ms_median).filter((v): v is number => typeof v === 'number')
+  if (!med.length) return '—'
+  const avg = med.reduce((a, b) => a + b, 0) / med.length
+  const worst = Math.max(...items.map((p) => p.lag_ms_median ?? 0))
+  return `${Math.round(avg)} / ${Math.round(worst)} ms`
+}
+
+function nextCloseIn(ws: WsState | null, nowMs: number): number {
+  const bar = ws?.bar_ms || 300000
+  return Math.max(0, Math.round(((Math.floor(nowMs / bar) + 1) * bar - nowMs) / 1000))
+}
 
 export default function Bot() {
   const [snap, setSnap] = useState<BotSnapshot | null>(null)
@@ -17,6 +33,8 @@ export default function Bot() {
   const [screening, setScreening] = useState(false)
   const [evPageData, setEvPageData] = useState<{ items: import('../api').BotEvent[]; total: number; page: number; pages: number } | null>(null)
   const [evPageNo, setEvPageNo] = useState(0)
+  const [ws, setWs] = useState<WsState | null>(null)
+  const [nowTs, setNowTs] = useState(Date.now())
   const timer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -44,6 +62,14 @@ export default function Bot() {
       } catch { /* ignore */ }
     }
     return () => { if (timer.current) window.clearInterval(timer.current) }
+  }, [])
+
+  useEffect(() => {
+    const tickWs = () => botApi.wsState().then(setWs).catch(() => undefined)
+    tickWs()
+    const wsTimer = window.setInterval(tickWs, 2000)
+    const clock = window.setInterval(() => setNowTs(Date.now()), 1000)
+    return () => { window.clearInterval(wsTimer); window.clearInterval(clock) }
   }, [])
 
   useEffect(() => {
@@ -108,10 +134,91 @@ export default function Bot() {
 
   const totalOpen = useMemo(
     () => (snap?.open_trades ?? []).reduce((a, t) => a + (t.profit_abs ?? 0), 0), [snap])
-  const pnlClass = (v: number) => (v >= 0 ? 'num-pos' : 'num-neg')
+  const pnlClass = (v: number) => (v === 0 ? 'num-flat' : v > 0 ? 'num-pos' : 'num-neg')
 
   return (
     <>
+      <section className="panel panel-flush">
+        <div className="ov">
+          <div className="ov-hero">
+            <div className="ov-hero-label">账户总额（USDT）</div>
+            <div className="ov-hero-value">
+              {snap?.balance && 'balance' in snap.balance
+                ? Number((snap.balance as any).balance ?? 0).toFixed(2)
+                : '—'}<em>USDT</em>
+            </div>
+            <div className="ov-hero-sub">
+              <span>总盈亏 <b className={pnlClass(Number(profit.profit_all_abs ?? 0))}>
+                {Number(profit.profit_all_abs ?? 0).toFixed(2)}</b>
+                <span className={pnlClass(Number(profit.profit_all_pct ?? 0))}>
+                  （{Number(profit.profit_all_pct ?? 0).toFixed(2)}%）</span></span>
+              <span>已平仓 <b className={pnlClass(Number(profit.profit_closed_abs ?? 0))}>
+                {Number(profit.profit_closed_abs ?? 0).toFixed(2)}</b></span>
+              <span>浮动 <b className={pnlClass(totalOpen)}>{totalOpen.toFixed(2)}</b></span>
+            </div>
+            <div className="ov-chips">
+              <span className={`chip ${running ? 'chip-on' : 'chip-off'}`}><i />{running ? '运行中' : '已停止'}</span>
+              <span className="chip">{info.strategy ?? '未选策略'}</span>
+              <span className="chip">持仓 {(snap?.open_trades ?? []).length} / {info.max_open ?? '-'}</span>
+            </div>
+          </div>
+
+          <div className="ov-stats">
+            <div className="ov-stat"><span>账户可用</span>
+              <b>{snap?.balance && 'available' in snap.balance
+                ? Number((snap.balance as any).available ?? 0).toFixed(2) : '—'}<small>USDT</small></b></div>
+            <div className="ov-stat"><span>每笔保证金</span><b>{info.stake ?? '-'}<small>USDT</small></b></div>
+            <div className="ov-stat"><span>币种数</span><b>{(info.pairs ?? []).length || '-'}<small>个</small></b></div>
+            <div className="ov-stat"><span>成交笔数</span><b>{profit.closed_trades ?? 0}<small>笔</small></b></div>
+            <div className="ov-stat"><span>胜率</span><b>{profit.winrate ?? 0}<small>%</small></b></div>
+            <div className="ov-stat"><span>杠杆</span><b>5<small>倍</small></b></div>
+          </div>
+        </div>
+
+        <div className="ov-feed">
+          <span className="item"><i className={`dot ${snap?.gateway ? '' : 'off'}`} />请求网关
+            <b>{snap?.gateway ? '正常' : '未启用'}</b></span>
+          <span className="sep" />
+          <span className="item"><i className={`dot ${ws?.connected ? '' : 'off'}`} />行情哨兵
+            <b>{ws?.connected ? 'WS 在线' : '未连接'}</b></span>
+          <span className="sep" />
+          <span className="item">收盘延迟
+            <b className={(ws?.history ?? []).slice(-1)[0]?.max_ms > 3000 ? 'num-neg' : ''}>{wsLagText(ws)}</b>
+            <span className="bar">
+              {(ws?.history ?? []).slice(-20).map((h) => (
+                <i key={h.ts} className={h.max_ms > 3000 ? 'warn' : ''}
+                   title={`${new Date(h.ts).toLocaleTimeString()} 中位 ${h.median_ms}ms`}
+                   style={{ height: Math.max(2, Math.min(14, h.max_ms / 200)) }} />
+              ))}
+            </span>
+          </span>
+          <span className="sep" />
+          <span className="item">距下根收盘 <b>{nextCloseIn(ws, nowTs)}</b> 秒</span>
+        </div>
+
+        <div className="tbl-title">当前持仓 <span>{(snap?.open_trades ?? []).length
+          ? `共 ${(snap?.open_trades ?? []).length} 笔，浮动 ${totalOpen.toFixed(2)} USDT` : '空仓'}</span></div>
+        <table className="jq-table">
+          <thead>
+            <tr><th>持仓</th><th>开仓价</th><th>现价</th><th>保证金（USDT）</th><th>杠杆</th><th>浮动盈亏（USDT）</th><th>收益率</th><th>开仓时间</th></tr>
+          </thead>
+          <tbody>
+            {(snap?.open_trades ?? []).map((t) => (
+              <tr key={`${t.pair}-${t.open_date}`}>
+                <td>{t.pair}</td>
+                <td>{t.open_rate}</td>
+                <td>{t.current_rate}</td>
+                <td>{t.stake}</td>
+                <td>{t.leverage ?? '-'}</td>
+                <td className={pnlClass(t.profit_abs ?? 0)}>{(t.profit_abs ?? 0).toFixed(2)}</td>
+                <td className={pnlClass(t.profit_pct ?? 0)}>{(t.profit_pct ?? 0).toFixed(2)}%</td>
+                <td>{String(t.open_date ?? '').slice(5, 16)}</td>
+              </tr>
+            ))}
+            {!(snap?.open_trades ?? []).length && <tr><td colSpan={8} className="empty">没有持仓</td></tr>}
+          </tbody>
+        </table>
+      </section>
       <section className="panel">
         <div className="panel-head">
           <h2>交易机器人 · {running ? `运行中（${info.strategy}）` : '未运行'}</h2>
@@ -137,11 +244,13 @@ export default function Bot() {
           </label>
           <label>每笔保证金
             <input type="number" value={stake} min={10} step={10} style={{ width: 90 }}
-              onChange={(e) => setStake(Number(e.target.value))} disabled={running} />U
+              onChange={(e) => setStake(Number(e.target.value))} disabled={running} />
+            <span className="unit">USDT</span>
           </label>
           <label>最多持仓
             <input type="number" value={maxOpen} min={1} max={30} style={{ width: 70 }}
               onChange={(e) => setMaxOpen(Number(e.target.value))} disabled={running} />
+            <span className="unit">笔</span>
           </label>
           <label>
             <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} disabled={running} />
@@ -190,52 +299,6 @@ export default function Bot() {
       </section>
 
       <section className="panel">
-        <div className="jq-metrics">
-          <div className="jq-metric"><span>运行状态</span><b>{running ? '运行中' : '停止'}</b></div>
-          <div className="jq-metric"><span>策略</span><b>{info.strategy ?? '-'}</b></div>
-          <div className="jq-metric"><span>持仓数</span><b>{(snap?.open_trades ?? []).length} / {info.max_open ?? '-'}</b></div>
-          <div className="jq-metric"><span>浮动盈亏</span>
-            <b className={pnlClass(totalOpen)}>{totalOpen.toFixed(2)} U</b></div>
-          <div className="jq-metric"><span>已平仓盈亏</span>
-            <b className={pnlClass(Number(profit.profit_closed_abs ?? 0))}>
-              {Number(profit.profit_closed_abs ?? 0).toFixed(2)} U</b></div>
-          <div className="jq-metric"><span>总盈亏</span>
-            <b className={pnlClass(Number(profit.profit_all_abs ?? 0))}>
-              {Number(profit.profit_all_abs ?? 0).toFixed(2)} U（{Number(profit.profit_all_pct ?? 0).toFixed(2)}%）</b></div>
-          <div className="jq-metric"><span>成交笔数</span><b>{profit.closed_trades ?? 0}</b></div>
-          <div className="jq-metric"><span>胜率</span><b>{profit.winrate ?? 0}%</b></div>
-          <div className="jq-metric"><span>账户可用</span>
-            <b>{snap?.balance && 'available' in snap.balance
-              ? `${(snap.balance as any).available ?? 0} U` : '-'}</b></div>
-          <div className="jq-metric"><span>每笔保证金</span><b>{info.stake ?? '-'} U</b></div>
-          <div className="jq-metric"><span>币种数</span><b>{(info.pairs ?? []).length || '-'}</b></div>
-          <div className="jq-metric"><span>请求网关</span>
-            <b className={snap?.gateway ? 'num-pos' : 'num-neg'}>{snap?.gateway ? '正常' : '未启用'}</b></div>
-        </div>
-
-        <table className="jq-table">
-          <thead>
-            <tr><th>持仓</th><th>开仓价</th><th>现价</th><th>保证金</th><th>杠杆</th><th>浮动盈亏</th><th>收益率</th><th>开仓时间</th></tr>
-          </thead>
-          <tbody>
-            {(snap?.open_trades ?? []).map((t) => (
-              <tr key={`${t.pair}-${t.open_date}`}>
-                <td>{t.pair}</td>
-                <td>{t.open_rate}</td>
-                <td>{t.current_rate}</td>
-                <td>{t.stake}</td>
-                <td>{t.leverage ?? '-'}</td>
-                <td className={pnlClass(t.profit_abs ?? 0)}>{(t.profit_abs ?? 0).toFixed(2)}</td>
-                <td className={pnlClass(t.profit_pct ?? 0)}>{(t.profit_pct ?? 0).toFixed(2)}%</td>
-                <td>{String(t.open_date ?? '').slice(5, 16)}</td>
-              </tr>
-            ))}
-            {!(snap?.open_trades ?? []).length && <tr><td colSpan={8} className="empty">没有持仓</td></tr>}
-          </tbody>
-        </table>
-      </section>
-
-      <section className="panel">
         <div className="panel-head"><h2>最近平仓</h2></div>
         <table className="jq-table">
           <thead>
@@ -266,7 +329,7 @@ export default function Bot() {
         </div>
         <table className="jq-table">
           <thead>
-            <tr><th>时间</th><th>动作</th><th>币种</th><th>价格</th><th>数量</th><th>保证金</th><th>杠杆</th><th>盈亏</th><th>收益率</th><th>原因</th></tr>
+            <tr><th>时间</th><th>动作</th><th>币种</th><th>价格</th><th>数量</th><th>保证金（USDT）</th><th>杠杆</th><th>盈亏（USDT）</th><th>收益率</th><th>原因</th></tr>
           </thead>
           <tbody>
             {(evPageData?.items ?? snap?.events ?? []).filter((e) => e.type === 'open' || e.type === 'close').map((e, i) => (

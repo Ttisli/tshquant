@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -307,10 +308,7 @@ class BacktestRequest(BaseModel):
     max_open: int | None = None
 
 
-@app.post("/api/backtest")
-def backtest(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
-    """回测统一走 freqtrade，和机器人跑的是同一份策略代码。"""
-    return _freqtrade_backtest(req, user)
+
 
 
 
@@ -615,6 +613,19 @@ def _bot_strategy_dir(scope: str, user: str) -> Path:
 @app.get("/api/bot")
 def bot_status(user: str = Depends(current_user)) -> dict:
     return app.state.bot.snapshot()
+
+
+@app.get("/api/bot/ws")
+def bot_ws_status(user: str = Depends(current_user)) -> dict:
+    """WebSocket 哨兵状态：秒级落盘进度、收盘延迟分位、补洞计数。"""
+    path = Path(__file__).resolve().parent.parent / "runtime" / "ws_state.json"
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {"connected": False, "pairs": {}, "updated": None,
+                "note": "哨兵还没写过状态（qlab-ws 没启动或刚起来）"}
+    except Exception as exc:                        # noqa: BLE001
+        return {"connected": False, "pairs": {}, "updated": None, "note": f"读取失败：{exc}"}
 
 
 @app.get("/api/bot/strategies")
