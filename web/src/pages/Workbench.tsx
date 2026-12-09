@@ -102,7 +102,13 @@ export default function Workbench() {
   const r = job?.result
   const s = r?.summary
   const equity = r?.equity ?? []
-  const m = (r as any)?.metrics ?? null
+  const mRaw = (r as any)?.metrics ?? null
+  const short = Boolean(mRaw?.small_sample)
+  const m: any = mRaw && short
+    ? { ...mRaw, annual_return_pct: null, benchmark_annual_pct: null, sharpe: null,
+        sortino: null, info_ratio: null, volatility_pct: null, bench_volatility_pct: null,
+        alpha: null, beta: null }
+    : mRaw
   const trades = useMemo(() => {
     const list = [...(r?.trades ?? [])]
     // 开仓时间从早到晚；没开仓时间的用平仓时间兜底
@@ -448,6 +454,12 @@ export default function Workbench() {
                   </div>
                 ))}
               </div>
+
+              {short && (
+                <div className="jq-hint" style={{ margin: '6px 0 0' }}>
+                  样本只有 {mRaw?.sample_days ?? 0} 个交易日，年化、夏普、波动率、alpha/beta 已隐藏（不足 30 天算出来会失真）
+                </div>
+              )}
 
               <div className="jq-chartbar">
                 <span className="jq-chip on">全部</span>

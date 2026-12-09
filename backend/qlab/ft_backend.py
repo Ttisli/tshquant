@@ -379,21 +379,38 @@ def _load_benchmark(username_pairs: list[str], start_ms: int, end_ms: int) -> li
     return []
 
 
-def _daily_returns(points: list[dict]) -> dict[str, float]:
-    """把权益曲线按自然日取最后一点，算日收益率。"""
+def _daily_returns(points: list[dict], start_ms: int = 0, end_ms: int = 0) -> dict[str, float]:
+    """日收益率：按自然日铺满整个区间，权益前向填充（没有平仓的日子也算一天）。
+
+    不铺满的话，一周只平两三笔就会只算出两三天的收益率，年化、夏普全失真。
+    """
     import datetime as _dt
     by_day: dict[str, float] = {}
     for p in points:
         d = p.get("date")
-        if not d:
-            continue
-        by_day[d[:10]] = float(p["equity"])
-    days = sorted(by_day)
+        if d:
+            by_day[d[:10]] = float(p["equity"])
+    if not by_day:
+        return {}
+    if start_ms and end_ms:
+        cur = _dt.datetime.utcfromtimestamp(start_ms / 1000).date()
+        last = _dt.datetime.utcfromtimestamp(end_ms / 1000).date()
+        grid = []
+        while cur <= last:
+            grid.append(cur.strftime("%Y-%m-%d"))
+            cur += _dt.timedelta(days=1)
+    else:
+        grid = sorted(by_day)
     out: dict[str, float] = {}
-    for i in range(1, len(days)):
-        prev = by_day[days[i - 1]]
-        if prev:
-            out[days[i]] = by_day[days[i]] / prev - 1
+    last_equity = None
+    prev_date = None
+    for d in grid:
+        val = by_day.get(d, last_equity)
+        if val is None:
+            continue
+        if prev_date is not None and last_equity:
+            out[d] = val / last_equity - 1
+        last_equity, prev_date = val, d
     return out
 
 
@@ -422,7 +439,7 @@ def quant_metrics(points: list[dict], trades: list[dict], wallet: float,
     import math
 
     days = max(1, (end_ms - start_ms) / 86400000)
-    ret_daily = _daily_returns(points)
+    ret_daily = _daily_returns(points, start_ms, end_ms)
     bench_rows = _load_benchmark([], start_ms, end_ms)
     bench_daily = _bench_daily(bench_rows)
 
@@ -474,7 +491,10 @@ def quant_metrics(points: list[dict], trades: list[dict], wallet: float,
     excess_daily = [ret_daily[d] - bench_daily.get(d, 0.0) for d in sorted(ret_daily)]
     avg_excess = sum(excess_daily) / len(excess_daily) * 100 if excess_daily else 0.0
 
+    sample_days = len(ret_daily)
     return {
+        "sample_days": sample_days,
+        "small_sample": sample_days < 30,
         "annual_return_pct": round(ann * 100, 2),
         "benchmark_return_pct": round(bench_ret * 100, 2),
         "benchmark_annual_pct": round(bench_ann * 100, 2),
