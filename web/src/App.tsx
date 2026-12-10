@@ -140,7 +140,7 @@ export default function App() {
           {tab === 'data' && <Data />}
           {tab === 'strategies' && <Strategies onOpenWorkbench={() => setTab('workbench')} />}
           {tab === 'logs' && <Logs live={live} />}
-          {tab === 'settings' && <Settings />}
+          {tab === 'settings' && <Settings onOpenBot={() => setTab('bot')} />}
         </div>
       )}
     </div>

@@ -107,27 +107,37 @@ function PasswordForm() {
   )
 }
 
-export default function Settings() {
+export default function Settings({ onOpenBot }: { onOpenBot?: () => void }) {
   const [cfg, setCfg] = useState<Config | null>(null)
   const [draft, setDraft] = useState<Config>({})
   const [msg, setMsg] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [keyChanged, setKeyChanged] = useState(false)
+  const [bot, setBot] = useState<{ running?: boolean; mode?: string } | null>(null)
 
   useEffect(() => {
     request<Config>('/api/config').then((c) => { setCfg(c); setDraft(c) }).catch(() => undefined)
   }, [])
 
+  useEffect(() => {
+    request<any>('/api/bot').then((b) => setBot({ running: b.running, mode: b.info?.mode }))
+      .catch(() => undefined)
+  }, [])
+
   async function save() {
-    setSaving(true); setMsg(null); setErr(null)
+    setSaving(true); setMsg(null); setErr(null); setKeyChanged(false)
     const payload: Config = { ...draft }
     for (const key of ['okx_api_key', 'okx_api_secret', 'okx_api_passphrase']) {
       if (!String(payload[key] ?? '').trim()) delete payload[key]   // 空着就不提交，别把已有密钥清掉
     }
     try {
       const updated = await request<Config>('/api/config', { method: 'PUT', body: JSON.stringify(payload) })
+      const touchedKeys = ['okx_api_key', 'okx_api_secret', 'okx_api_passphrase'].some((k) => k in payload)
       setCfg(updated); setDraft(updated)
-      setMsg('配置已保存并即时生效')
+      setKeyChanged(touchedKeys && Boolean(bot?.running))
+      request<any>('/api/bot').then((b) => setBot({ running: b.running, mode: b.info?.mode })).catch(() => undefined)
+      setMsg(touchedKeys ? '密钥已保存，重启机器人后生效' : '配置已保存并即时生效')
     } catch (e) {
       setErr(String(e instanceof Error ? e.message : e))
     } finally { setSaving(false) }
@@ -138,7 +148,7 @@ export default function Settings() {
   const fromOldConfig = String((cfg as any).keys_source ?? '') === 'freqtrade'
   const keyHint = '只显示后四位，点修改才换'
   const keysTag = fromOldConfig ? '密钥：freqtrade 老配置'
-    : (draft.okx_api_key ? '密钥：网页配置' : '密钥：未配置')
+    : (draft.okx_api_key ? '密钥：已与后端同步' : '密钥：未配置')
   const text = (key: string) => String(draft[key] ?? '')
   const set = (key: string, value: string | number | boolean) => setDraft({ ...draft, [key]: value })
 
@@ -189,7 +199,14 @@ export default function Settings() {
         </div>
 
         <div className="set-foot set-foot-flush">
-          <span className="set-note">改完保存即可，立刻生效</span>
+          <span className="set-note">
+            {bot?.running
+              ? `机器人正在跑（${bot.mode === 'dry_run' ? 'dry run' : 'OKX 模拟盘'}），改密钥要重启才生效`
+              : '机器人当前没在跑，保存后下次启动就用新配置'}
+          </span>
+          {keyChanged && onOpenBot && (
+            <button className="jqbtn" onClick={onOpenBot}>去交易机器人页重启</button>
+          )}
           <button className="jqbtn primary" onClick={save} disabled={saving}>
             {saving ? '保存中…' : '保存并生效'}
           </button>

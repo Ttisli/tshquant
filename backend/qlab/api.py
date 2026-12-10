@@ -46,6 +46,22 @@ app.state.users.ensure("admin", "123456789")   # 默认账号，可在“策略-
 app.state.runtime = RuntimeConfig(settings.db_path.parent / "config.json", settings)
 app.state.bot = BotManager()          # 交易机器人：freqtrade trade 子进程，策略可切换
 
+# 老 freqtrade 配置里的模拟盘密钥同步进网页配置：前端看到的那份就是后端真正在用的那份
+def _adopt_inherited_keys() -> None:
+    fields = ("okx_api_key", "okx_api_secret", "okx_api_passphrase")
+    if all(str(getattr(settings, k, "") or "").strip() for k in fields):
+        return
+    inherited = ft_live.inherited_keys()
+    if not inherited:
+        return
+    for key, value in inherited.items():
+        setattr(settings, key, value)
+    app.state.runtime.save()
+    log.info("已把 freqtrade 老配置里的模拟盘密钥同步进网页配置：%s", ", ".join(sorted(inherited)))
+
+
+_adopt_inherited_keys()
+
 # 私有策略目录（不进仓库，也不对外提供源码下载）
 PRIVATE_STRATEGY_DIR = Path(os.environ.get("QLAB_PRIVATE_STRATEGIES", "/root/quant/private_strategies"))
 UPLOAD_DIR = settings.db_path.parent / "strategies"

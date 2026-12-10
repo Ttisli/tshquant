@@ -37,6 +37,10 @@ class RuntimeConfig:
                 data[key] = value
         return data
 
+    def save(self) -> None:
+        disk = {key: getattr(self.settings, key, None) for key in EDITABLE}
+        self.path.write_text(json.dumps(disk, ensure_ascii=False, indent=1))
+
     def update(self, values: dict) -> dict:
         saved = {}
         for key, value in values.items():
@@ -46,12 +50,5 @@ class RuntimeConfig:
                 continue  # 未修改的掩码值跳过
             setattr(self.settings, key, value)
             saved[key] = value
-        disk = {}
-        for key in EDITABLE:
-            value = getattr(self.settings, key, None)
-            if key in SECRET_KEYS:
-                disk[key] = value
-            else:
-                disk[key] = value
-        self.path.write_text(json.dumps(disk, ensure_ascii=False, indent=1))
+        self.save()
         return saved
