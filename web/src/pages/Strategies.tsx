@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { FtStrategy, api } from '../api'
+import StrategyStudio from '../StrategyStudio'
 
 export default function Strategies() {
   const [active, setActive] = useState<string | null>(null)
@@ -76,6 +77,17 @@ export default function Strategies() {
     }
   }
 
+  if (editing) {
+    return (
+      <StrategyStudio
+        scope={editing.scope}
+        name={editing.name}
+        onClose={() => { setEditing(null); setDirty(false); reload() }}
+        onSaved={reload}
+      />
+    )
+  }
+
   return (
     <>
       {msg && <div className="toast">{msg}</div>}
@@ -113,24 +125,6 @@ export default function Strategies() {
           </tbody>
         </table>
       </section>
-      {editing && (
-        <section className="panel">
-          <div className="panel-head">
-            <h2>源码编辑 · {editing.name} {dirty && <span className="pill">未保存</span>}</h2>
-            <div className="row">
-              <button className="jqbtn" onClick={() => { setEditing(null); setDirty(false) }}>关闭</button>
-              <button className="jqbtn primary" onClick={saveCode}>保存</button>
-            </div>
-          </div>
-          <p className="muted">保存前会做语法编译检查，语法错会直接拒绝并告诉你哪一行；保存后网页回测立即用新代码。</p>
-          <textarea
-            className="code"
-            spellCheck={false}
-            value={code}
-            onChange={(e) => { setCode(e.target.value); setDirty(true) }}
-          />
-        </section>
-      )}
-    </>
+</>
   )
 }
