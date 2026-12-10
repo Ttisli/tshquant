@@ -364,7 +364,7 @@ class BotManager:
                     cmd = (entry / "cmdline").read_bytes().decode(errors="replace")
                 except Exception:
                     continue
-                if "freqtrade" not in cmd or str(CONFIG_PATH) not in cmd:
+                if ("freqtrade" not in cmd and "qlab.ft_runner" not in cmd) or str(CONFIG_PATH) not in cmd:
                     continue
                 parts = cmd.split("\x00")
                 strat = parts[parts.index("--strategy") + 1] if "--strategy" in parts else ""
@@ -405,12 +405,14 @@ class BotManager:
                                dry_run=dry_run, keys=keys)
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             userdir = DATA_ROOT.parent.parent   # .../user_data
-            cmd = [FREQTRADE_BIN, "trade", "--config", str(cfg),
+            # 走 qlab.ft_runner：命令行与 freqtrade 完全一致，只额外压掉杠杆档位的噪音日志
+            cmd = [sys.executable, "-m", "qlab.ft_runner", "trade", "--config", str(cfg),
                    "--userdir", str(userdir),
                    "--strategy", strategy, "--strategy-path", str(strategy_path),
                    "--db-url", f"sqlite:///{DB_PATH}",
                    "--datadir", str(DATA_ROOT), "--logfile", str(LOG_PATH)]
-            env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+            env = {**os.environ, "PYTHONUNBUFFERED": "1",
+                   "PYTHONPATH": os.pathsep.join(filter(None, [str(BACKEND_DIR), os.environ.get("PYTHONPATH")]))}
             if PROXY:                     # 兜底：freqtrade 里有些直连 requests（如汇率）也走代理
                 env.setdefault("HTTP_PROXY", PROXY)
                 env.setdefault("HTTPS_PROXY", PROXY)
@@ -423,6 +425,7 @@ class BotManager:
                           f"--property=StandardOutput=append:{outlog}",
                           f"--property=StandardError=append:{outlog}",
                           f"--working-directory={BACKEND_DIR}"]
+                launch.append(f"--setenv=PYTHONPATH={BACKEND_DIR}")
                 for key in ("PATH", "HTTP_PROXY", "HTTPS_PROXY", "PYTHONUNBUFFERED"):
                     if env.get(key):
                         launch.append(f"--setenv={key}={env[key]}")
