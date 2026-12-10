@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { api, dataApi, type Dataset, type DownloadJob } from '../api'
 
 const JOB_KEY = 'qlab_data_job'
@@ -18,6 +18,8 @@ export default function Data() {
   const [job, setJob] = useState<DownloadJob | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [open, setOpen] = useState<Set<string>>(new Set())   // 展开了哪些合约
+  const [barFilter, setBarFilter] = useState<'all' | '5m' | '1h' | '1d'>('all')
   const timer = useRef<number | null>(null)
 
   const load = () => dataApi.list().then(setItems).catch(() => undefined)
@@ -90,6 +92,41 @@ export default function Data() {
     }
   }
 
+  // 文件名 ADA_USDT_USDT-5m-futures.feather → 合约 ADA/USDT:USDT、周期 5m
+  const groups = useMemo(() => {
+    const map = new Map<string, { key: string; bars: Dataset[] }>()
+    for (const d of items) {
+      const [head, bar] = d.name.split('-')
+      if (barFilter !== 'all' && bar !== barFilter) continue
+      const parts = head.split('_')
+      const contract = parts.length >= 3 ? `${parts[0]}/${parts[1]}:${parts[2]}` : head
+      const g = map.get(contract) ?? { key: contract, bars: [] }
+      g.bars.push(d)
+      map.set(contract, g)
+    }
+    const order = { '5m': 0, '1h': 1, '1d': 2 } as Record<string, number>
+    return [...map.values()]
+      .map((g) => ({
+        ...g,
+        bars: [...g.bars].sort((a, b) =>
+          (order[a.name.split('-')[1]] ?? 9) - (order[b.name.split('-')[1]] ?? 9)),
+        rows: g.bars.reduce((a, d) => a + d.rows, 0),
+        size: g.bars.reduce((a, d) => a + d.size_mb, 0),
+        start: g.bars.map((d) => d.start).sort()[0],
+        end: g.bars.map((d) => d.end).sort().slice(-1)[0],
+      }))
+      .sort((a, b) => a.key.localeCompare(b.key))
+  }, [items, barFilter])
+
+  const toggleGroup = (key: string) =>
+    setOpen((cur) => {
+      const next = new Set(cur)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+
+  const allOpen = groups.length > 0 && groups.every((g) => open.has(g.key))
   const total = items.reduce((a, d) => a + d.rows, 0)
   const results = job?.results ?? []
 
@@ -185,30 +222,61 @@ export default function Data() {
 
       <section className="panel">
         <div className="panel-head">
-          <h2>本地K线 · {items.length} 个数据集 / {total.toLocaleString()} 根</h2>
-          <div className="row">
-            <span className="jq-hint">永续合约都在 futures/ 下，现货才放根目录（freqtrade 的约定，当前策略只用永续）</span>
+          <h2>本地K线 · {groups.length} 个合约 / {total.toLocaleString()} 根</h2>
+          <div className="row ds-tools">
+            {(['all', '5m', '1h', '1d'] as const).map((b) => (
+              <button key={b} className={`chipbtn ${barFilter === b ? 'on' : ''}`}
+                onClick={() => setBarFilter(b)}>{b === 'all' ? '全部周期' : b}</button>
+            ))}
+            <button className="jqbtn small"
+              onClick={() => setOpen(allOpen ? new Set() : new Set(groups.map((g) => g.key)))}>
+              {allOpen ? '全部收起' : '全部展开'}
+            </button>
             <button className="jqbtn" onClick={load}>刷新</button>
           </div>
         </div>
-        <table className="jq-table">
+        <div className="ds-wrap">
+        <table className="jq-table ds-table">
           <thead>
-            <tr><th>文件</th><th>目录</th><th>根数</th><th>起</th><th>止</th><th>大小</th></tr>
+            <tr><th className="ds-exp"></th><th>合约</th><th>周期</th><th>根数</th><th>起</th><th>止</th><th>大小</th></tr>
           </thead>
           <tbody>
-            {items.map((d) => (
-              <tr key={d.path}>
-                <td>{d.name}</td>
-                <td>{d.dir}</td>
-                <td>{d.rows.toLocaleString()}</td>
-                <td>{d.start}</td>
-                <td>{d.end}</td>
-                <td>{d.size_mb} MB</td>
-              </tr>
-            ))}
-            {!items.length && <tr><td colSpan={6} className="empty">data/ 目录里还没有数据</td></tr>}
+            {groups.map((g) => {
+              const isOpen = open.has(g.key)
+              return (
+                <Fragment key={g.key}>
+                  <tr className={`ds-group ${isOpen ? 'open' : ''}`}
+                    onClick={() => toggleGroup(g.key)}>
+                    <td className="ds-exp"><span className="ds-caret">{isOpen ? '▾' : '▸'}</span></td>
+                    <td><b>{g.key}</b></td>
+                    <td className="mono">{g.bars.length} 个周期</td>
+                    <td className="mono">{g.rows.toLocaleString()}</td>
+                    <td className="mono">{g.start}</td>
+                    <td className="mono">{g.end}</td>
+                    <td className="mono">{g.size.toFixed(2)} MB</td>
+                  </tr>
+                  {isOpen && g.bars.map((d) => (
+                    <tr key={d.path} className="ds-child">
+                      <td></td>
+                      <td className="mute">{d.name}</td>
+                      <td className="mono">{d.name.split('-')[1]}</td>
+                      <td className="mono">{d.rows.toLocaleString()}</td>
+                      <td className="mono">{d.start}</td>
+                      <td className="mono">{d.end}</td>
+                      <td className="mono">{d.size_mb} MB</td>
+                    </tr>
+                  ))}
+                </Fragment>
+              )
+            })}
+            {!groups.length && (
+              <tr><td colSpan={7} className="empty">
+                {items.length ? '这个周期下没有数据' : 'data/ 目录里还没有数据'}
+              </td></tr>
+            )}
           </tbody>
         </table>
+        </div>
       </section>
     </>
   )

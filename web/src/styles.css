@@ -585,3 +585,19 @@ button.backtest-pill:hover { background: #ffeacf; }
 }
 .log-count { margin-left: 8px; padding: 0 5px; border-radius: 2px; font-size: 10.5px;
   color: #9fb3c8; background: #1c2634; }
+
+/* 本地K线：按合约折叠，点行展开各周期 */
+.ds-tools { gap: 6px; }
+.ds-table .ds-group { cursor: pointer; }
+.ds-table .ds-group:hover td { background: #f7f9fc; }
+.ds-table .ds-group.open > td { background: #f4f8ff; }
+.ds-table .ds-exp { width: 26px; padding-right: 0; }
+.ds-caret { display: inline-block; width: 12px; color: #98a2b3; font-size: 11px; }
+.ds-table .ds-group.open .ds-caret { color: #1a6fe0; }
+.ds-table .ds-child > td { background: #fcfdff; color: #475467; font-size: 12px; }
+.ds-table .ds-child > td.mute { color: #98a2b3; }
+.ds-table .ds-child td:first-child { border-left: 2px solid #e4e7ec; }
+/* 列表自身滚动，表头吸顶，25 个合约也不把页面拉长 */
+.ds-wrap { max-height: 520px; overflow: auto; }
+.ds-table thead th { position: sticky; top: 0; z-index: 1; }
+@media (max-width: 760px) { .ds-wrap { max-height: 60vh; } }
