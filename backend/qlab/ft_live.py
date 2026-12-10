@@ -163,6 +163,27 @@ def load_keys(runtime_snapshot: dict | None = None) -> tuple[str, str, str]:
     return "", "", ""
 
 
+def inherited_keys() -> dict:
+    """网页里还没填密钥时，机器人实际用的是老 freqtrade 配置里的模拟盘密钥。
+
+    这种情况设置页原本一片空白，看着像没配。这里把那份密钥的掩码回给前端，
+    让人知道「已经在用哪一把」，同时不改动任何真实值。
+    """
+    try:
+        old = json.loads(CONFIG_FALLBACK.read_text())
+        ex = old.get("exchange") or {}
+        out = {}
+        if ex.get("key"):
+            out["okx_api_key"] = str(ex["key"])
+        if ex.get("secret"):
+            out["okx_api_secret"] = str(ex["secret"])
+        if ex.get("password"):
+            out["okx_api_passphrase"] = str(ex["password"])
+        return out
+    except Exception:
+        return {}
+
+
 def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool,
                  keys: tuple[str, str, str], timeframe: str = "5m") -> Path:
     key, secret, pwd = keys

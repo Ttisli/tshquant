@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { request } from '../api'
 
 type Config = Record<string, string | number | boolean>
@@ -27,23 +27,33 @@ function Field({ label, hint, inline, children }: {
   )
 }
 
-/** 密钥输入：默认遮起来，点右侧眼睛看明文 */
+/** 密钥输入：有值时只显示掩码，点「修改」才换成一个空输入框，取消就还原 */
 function SecretInput({ value, onChange, placeholder }: {
   value: string; onChange: (v: string) => void; placeholder?: string
 }) {
-  const [show, setShow] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const backup = useRef(value)
+
+  if (!editing) {
+    return (
+      <span className="set-secret">
+        <input readOnly value={value} placeholder={placeholder}
+          className={value ? 'set-masked' : ''}
+          onFocus={(e) => e.currentTarget.blur()} />
+        <button type="button" className="set-eye"
+          onClick={() => { backup.current = value; onChange(''); setEditing(true) }}>
+          {value ? '修改' : '填写'}
+        </button>
+      </span>
+    )
+  }
   return (
     <span className="set-secret">
-      <input
-        type={show ? 'text' : 'password'}
-        value={value}
-        placeholder={placeholder}
-        spellCheck={false}
-        autoComplete="off"
-        onChange={(e) => onChange(e.target.value)}
-      />
-      <button type="button" className="set-eye" onClick={() => setShow(!show)} title={show ? '遮盖' : '显示'}>
-        {show ? '隐藏' : '显示'}
+      <input type="password" autoFocus value={value} placeholder={placeholder}
+        spellCheck={false} autoComplete="new-password"
+        onChange={(e) => onChange(e.target.value)} />
+      <button type="button" className="set-eye" onClick={() => { onChange(backup.current); setEditing(false) }}>
+        取消
       </button>
     </span>
   )
@@ -110,8 +120,12 @@ export default function Settings() {
 
   async function save() {
     setSaving(true); setMsg(null); setErr(null)
+    const payload: Config = { ...draft }
+    for (const key of ['okx_api_key', 'okx_api_secret', 'okx_api_passphrase']) {
+      if (!String(payload[key] ?? '').trim()) delete payload[key]   // 空着就不提交，别把已有密钥清掉
+    }
     try {
-      const updated = await request<Config>('/api/config', { method: 'PUT', body: JSON.stringify(draft) })
+      const updated = await request<Config>('/api/config', { method: 'PUT', body: JSON.stringify(payload) })
       setCfg(updated); setDraft(updated)
       setMsg('配置已保存并即时生效')
     } catch (e) {
@@ -121,6 +135,10 @@ export default function Settings() {
 
   if (!cfg) return <div className="empty">加载中…</div>
 
+  const fromOldConfig = String((cfg as any).keys_source ?? '') === 'freqtrade'
+  const keyHint = '只显示后四位，点修改才换'
+  const keysTag = fromOldConfig ? '密钥：freqtrade 老配置'
+    : (draft.okx_api_key ? '密钥：网页配置' : '密钥：未配置')
   const text = (key: string) => String(draft[key] ?? '')
   const set = (key: string, value: string | number | boolean) => setDraft({ ...draft, [key]: value })
 
@@ -136,7 +154,7 @@ export default function Settings() {
             <h2>交易所连接</h2>
             <p>只配 OKX 这边的连接，每笔保证金、持仓数、策略参数在「交易机器人」和策略源码里改</p>
           </div>
-          <span className="set-tag">桥接 / 交易所</span>
+          <span className={`set-tag ${fromOldConfig ? 'warn' : ''}`}>{keysTag}</span>
         </div>
 
         <div className="set-body">
@@ -151,15 +169,15 @@ export default function Settings() {
               <input value={text('okx_proxy')} placeholder="http://127.0.0.1:10808"
                 spellCheck={false} onChange={(e) => set('okx_proxy', e.target.value)} />
             </Field>
-            <Field label="API Key" hint="只存后四位回显">
+            <Field label="API Key" hint={keyHint}>
               <SecretInput value={text('okx_api_key')} placeholder="填了才会用于下单"
                 onChange={(v) => set('okx_api_key', v)} />
             </Field>
-            <Field label="API Secret" hint="留空或 ****** 表示不改">
+            <Field label="API Secret" hint={keyHint}>
               <SecretInput value={text('okx_api_secret')} placeholder="留空表示不修改"
                 onChange={(v) => set('okx_api_secret', v)} />
             </Field>
-            <Field label="API Passphrase" hint="OKX 创建密钥时自己设的那串">
+            <Field label="API Passphrase" hint={keyHint}>
               <SecretInput value={text('okx_api_passphrase')} placeholder="留空表示不修改"
                 onChange={(v) => set('okx_api_passphrase', v)} />
             </Field>

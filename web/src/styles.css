@@ -557,3 +557,7 @@ button.backtest-pill:hover { background: #ffeacf; }
 @media (max-width: 760px) {
   .set-note { margin: 0 auto 8px 0; text-align: left; }
 }
+/* 密钥掩码：只读展示，等宽字体，带一点底色 */
+.set-masked { color: #475467; background: #f8fafc; letter-spacing: .5px; cursor: default; }
+.set-secret .set-eye { min-width: 40px; }
+.set-tag.warn { color: #8a4b12; background: #fff5e8; border-color: #f3d8b4; }

@@ -24,6 +24,7 @@ from .logs import ring, setup_logging
 from .datasets import BAR_MS, download as download_dataset, find_gaps, load_existing
 from .live import fetch_candles as live_candles
 from . import ft_backend
+from . import ft_live
 from .ft_live import BotManager, load_keys as ft_live_load_keys
 from .datasets import scan as scan_datasets
 from .runtime_config import RuntimeConfig
@@ -314,16 +315,32 @@ class BacktestRequest(BaseModel):
 
 
 # ---------- 配置（桥 / 机器人） ----------
+SECRET_FIELDS = ("okx_api_key", "okx_api_secret", "okx_api_passphrase")
+
+
+def _config_snapshot() -> dict:
+    """网页配置快照；网页里没填密钥时，把实际生效那份（老 freqtrade 配置）的掩码也带上。"""
+    snap = app.state.runtime.snapshot()
+    if not any(snap.get(k) for k in SECRET_FIELDS):
+        inherited = ft_live.inherited_keys()
+        if inherited:
+            for key, value in inherited.items():
+                snap[key] = "******" + value[-4:]
+                snap[f"{key}_set"] = True
+            snap["keys_source"] = "freqtrade"
+    return snap
+
+
 @app.get("/api/config")
 def read_config(user: str = Depends(current_user)) -> dict:
-    return app.state.runtime.snapshot()
+    return _config_snapshot()
 
 
 @app.put("/api/config")
 def write_config(body: dict, user: str = Depends(current_user)) -> dict:
     saved = app.state.runtime.update(body)
     log.info("运行配置更新 %s（操作人 %s）", list(saved.keys()), user)
-    return app.state.runtime.snapshot()
+    return _config_snapshot()
 
 
 # ---------- 可用币种 ----------
