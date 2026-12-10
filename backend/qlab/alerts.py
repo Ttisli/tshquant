@@ -29,6 +29,9 @@ GATEWAY_LOG = Path("/root/quant/qlab_gateway.log")
 
 DWS = os.environ.get("QLAB_DWS_BIN", "dws")
 ALERT_TO = os.environ.get("QLAB_ALERT_TO", "刘立伟")
+# 用「量化投资信息机器人」这个应用机器人发，消息显示成独立机器人而不是我
+BOT_CODE = os.environ.get("QLAB_ALERT_ROBOT_CODE", "dinglhpmtzc8i8ocwc3n")
+ALERT_USER_ID = os.environ.get("QLAB_ALERT_USER_ID", "275163176921191116")
 DIGEST_MIN = int(os.environ.get("QLAB_ALERT_DIGEST_MIN", "5"))      # 0 = 关闭定时摘要
 ZERO_HOURS = float(os.environ.get("QLAB_ALERT_ZERO_HOURS", "24"))
 # 主循环走得快一点，才能逮到「收盘后 45 秒」那个窗口；体检本身按 60 秒做
@@ -66,21 +69,27 @@ def _save_state(st: dict) -> None:
         pass
 
 
-def push(text: str) -> bool:
-    """发一条钉钉私聊。失败只记日志，不抛。"""
+def _run_dws(args: list[str]) -> bool:
     try:
-        proc = subprocess.run(
-            [DWS, "chat", "+dm", "--to", ALERT_TO, "--content", text, "--yes", "--format", "json"],
-            capture_output=True, text=True, timeout=60,
-        )
-        out = (proc.stdout or "").strip()
-        ok = '"success": true' in out.replace("\n", " ") or '"success":true' in out.replace("\n", " ")
-        if not ok:
-            log.warning("钉钉推送失败：%s %s", proc.returncode, (out or proc.stderr)[:200].replace("\n", " "))
-        return ok
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
     except Exception as exc:                     # noqa: BLE001
         log.warning("钉钉推送异常：%s", exc)
         return False
+    out = ((proc.stdout or "") + " " + (proc.stderr or "")).replace("\n", " ")
+    ok = '"success": true' in out or '"ok": true' in out
+    if not ok:
+        log.warning("钉钉推送失败：%s %s", proc.returncode, out[:220])
+    return ok
+
+
+def push(text: str) -> bool:
+    """发一条钉钉消息。优先用应用机器人（独立身份），机器人不可用再退回我自己发。"""
+    if BOT_CODE and ALERT_USER_ID:
+        if _run_dws([DWS, "chat", "+messages-send", "--as", "bot", "--robot-code", BOT_CODE,
+                     "--users", ALERT_USER_ID, "--text", text, "--yes", "--format", "json"]):
+            return True
+    return _run_dws([DWS, "chat", "+dm", "--to", ALERT_TO, "--content", text,
+                     "--yes", "--format", "json"])
 
 
 def _rest(path: str):
@@ -142,17 +151,27 @@ def signal_snapshot() -> dict:
     return stat
 
 
+def _open_count() -> int | None:
+    try:
+        return len(_rest("/api/v1/status") or [])
+    except Exception:
+        return None
+
+
 def digest_text(s: dict) -> str:
     ts = datetime.fromtimestamp(s["ts"]).strftime("%H:%M")
-    head = (f"【QuantLab {ts}】{s['pairs']} 币 5m 收盘\n"
-            f"形态 顶{s['bear']}/底{s['bull']}，有效 {s['valid']}\n")
+    pos = _open_count()
+    lines = [f"**{ts} 5m 收盘** · {s['pairs']} 个币"]
+    lines.append(f"形态 顶 {s['bear']} / 底 {s['bull']}，有效 {s['valid']}")
     if s["fired"]:
-        head += "触发：" + "、".join(s["fired"]) + "\n"
+        lines.append("**触发：" + "、".join(s["fired"]) + "**")
     else:
-        head += (f"触发：无（已破上颈线 {s['under_up']}，EMA200 下方 {s['ema_down']}）\n")
+        lines.append(f"触发 无 · 已破上颈线 {s['under_up']} · EMA200 下方 {s['ema_down']}")
     if s["cross_dn"] or s["cross_up"]:
-        head += f"本根穿越：下破 {s['cross_dn']} 次 / 上破 {s['cross_up']} 次\n"
-    return head.rstrip()
+        lines.append(f"本根穿越 下破 {s['cross_dn']} / 上破 {s['cross_up']}")
+    if pos is not None:
+        lines.append(f"持仓 {pos} 笔")
+    return "\n".join(lines)
 
 
 def _bot_unit_active() -> bool:

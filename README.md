@@ -75,7 +75,8 @@ OKX 请求先过一个本地网关做限流和重试。
 | `zero_signal` | 距上次触发超过 24 小时 | 12 小时 |
 | 摘要 | 每 5 分钟，5m 收盘后 45 秒 | 固定节奏 |
 
-推送走本机已登录的 `dws` CLI（钉钉开放平台），不额外保存 token；对象由 `QLAB_ALERT_TO`
+推送用「量化投资信息机器人」这个应用机器人（`robotCode` + 用户 userId），消息显示成独立机器人，
+机器人不可用时退回以本人身份私聊；都走本机已登录的 `dws` CLI，不额外保存 token；对象由 `QLAB_ALERT_TO`
 指定，摘要间隔由 `QLAB_ALERT_DIGEST_MIN` 指定（0 关闭），连续零信号的阈值是
 `QLAB_ALERT_ZERO_HOURS`。状态落在 `runtime/alert_state.json`，重启不会重复轰炸。
 
