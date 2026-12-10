@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -27,21 +28,46 @@ WS_STATE = RUNTIME / "ws_state.json"
 STATE = RUNTIME / "alert_state.json"
 GATEWAY_LOG = Path("/root/quant/qlab_gateway.log")
 
-DWS = os.environ.get("QLAB_DWS_BIN", "dws")
+CONFIG_FILE = RUNTIME / "config.json"
+DWS = os.environ.get("QLAB_DWS_BIN") or shutil.which("dws") or \
+    "/root/.nvm/versions/node/v24.23.0/bin/dws"
 ALERT_TO = os.environ.get("QLAB_ALERT_TO", "刘立伟")
-# 用「量化投资信息机器人」这个应用机器人发，消息显示成独立机器人而不是我
 BOT_CODE = os.environ.get("QLAB_ALERT_ROBOT_CODE", "dinglhpmtzc8i8ocwc3n")
 ALERT_USER_ID = os.environ.get("QLAB_ALERT_USER_ID", "275163176921191116")
-# 实时面板：一张钉钉 AI 卡片，原地刷新，不刷屏
 CARD_GROUP = os.environ.get("QLAB_ALERT_CARD_GROUP", "cidnZKhl3E7xsygsHnAhfKZZQ==")
 CARD_SURFACE = "qlab-live"
 CARD_FILE = Path(__file__).resolve().parent / "templates" / "live_card.json"
-TEXT_DIGEST = os.environ.get("QLAB_ALERT_TEXT_DIGEST", "0") == "1"   # 需要时再开文字摘要
-DIGEST_MIN = int(os.environ.get("QLAB_ALERT_DIGEST_MIN", "5"))      # 0 = 关闭定时摘要
+DIGEST_MIN = int(os.environ.get("QLAB_ALERT_DIGEST_MIN", "5"))
 ZERO_HOURS = float(os.environ.get("QLAB_ALERT_ZERO_HOURS", "24"))
+TEXT_DIGEST = os.environ.get("QLAB_ALERT_TEXT_DIGEST", "0") == "1"
+ENABLED = True
+LAST_ERROR = ""
+
+
+def reload_config() -> None:
+    """网页「设置」里改的告警参数，这里每轮重新读一次，改完不用重启服务。"""
+    global ALERT_TO, BOT_CODE, ALERT_USER_ID, CARD_GROUP, DIGEST_MIN, ZERO_HOURS, TEXT_DIGEST, ENABLED
+    conf = _load(CONFIG_FILE, {}) or {}
+    if not conf:
+        return
+    ENABLED = bool(conf.get("alert_enabled", True))
+    ALERT_TO = str(conf.get("alert_to") or ALERT_TO)
+    ALERT_USER_ID = str(conf.get("alert_user_id") or ALERT_USER_ID)
+    BOT_CODE = str(conf.get("alert_robot_code") or BOT_CODE)
+    CARD_GROUP = str(conf.get("alert_card_group") or CARD_GROUP)
+    try:
+        DIGEST_MIN = int(conf.get("alert_digest_min", DIGEST_MIN))
+    except (TypeError, ValueError):
+        pass
+    try:
+        ZERO_HOURS = float(conf.get("alert_zero_hours", ZERO_HOURS))
+    except (TypeError, ValueError):
+        pass
+    TEXT_DIGEST = bool(conf.get("alert_text_digest", TEXT_DIGEST))
+
+
 # 主循环走得快一点，才能逮到「收盘后 45 秒」那个窗口；体检本身按 60 秒做
 CHECK_SECS = int(os.environ.get("QLAB_ALERT_CHECK_SECS", "15"))
-
 REST = os.environ.get("QLAB_BOT_REST", "http://127.0.0.1:8099")
 REST_AUTH = os.environ.get("QLAB_BOT_AUTH", "qlab:qlab-bot-local")
 
@@ -75,15 +101,27 @@ def _save_state(st: dict) -> None:
 
 
 def _run_dws(args: list[str]) -> bool:
+    # dws 要读 ~/.dws 的凭据；从 systemd 或网页进程调起来时 HOME 可能没设
+    global LAST_ERROR
+    env = {**os.environ,
+           "HOME": os.environ.get("HOME") or "/root",
+           # dws 是 node 脚本，PATH 里必须有 node 的目录，否则 /usr/bin/env node 找不到
+           "PATH": ":".join(filter(None, [
+               os.environ.get("PATH", ""),
+               str(Path(DWS).parent),
+               "/root/.nvm/versions/node/v24.23.0/bin",
+               "/usr/local/bin", "/usr/bin", "/bin"]))}
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=60, env=env)
     except Exception as exc:                     # noqa: BLE001
-        log.warning("钉钉推送异常：%s", exc)
+        LAST_ERROR = f"{type(exc).__name__}: {exc}"
+        log.warning("钉钉推送异常：%s", LAST_ERROR)
         return False
     out = ((proc.stdout or "") + " " + (proc.stderr or "")).replace("\n", " ")
     ok = '"success": true' in out or '"ok": true' in out
     if not ok:
-        log.warning("钉钉推送失败：%s %s", proc.returncode, out[:220])
+        LAST_ERROR = f"rc={proc.returncode} {out[:300]}"
+        log.warning("钉钉推送失败：%s", LAST_ERROR)
     return ok
 
 
@@ -460,7 +498,8 @@ def _digest_round(st: dict) -> None:
 def run() -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
-    log.info("告警服务启动：推送对象 %s，摘要间隔 %s 分钟", ALERT_TO, DIGEST_MIN)
+    reload_config()
+    log.info("告警服务启动：开关 %s，推送对象 %s，摘要 %s 分钟", ENABLED, ALERT_TO, DIGEST_MIN)
     st = _state()
     st.setdefault("last_signal", 0)
     st.setdefault("last_digest_slot", 0)
@@ -468,6 +507,10 @@ def run() -> None:
     next_health = 0.0
     while True:
         try:
+            reload_config()
+            if not ENABLED:
+                time.sleep(CHECK_SECS)
+                continue
             if time.time() >= next_health:
                 next_health = time.time() + 60
                 _health_round(st)

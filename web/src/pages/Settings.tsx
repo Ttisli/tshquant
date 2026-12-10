@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { request } from '../api'
+import { api, request } from '../api'
 
 type Config = Record<string, string | number | boolean>
 
@@ -113,11 +113,14 @@ export default function Settings({ onOpenBot }: { onOpenBot?: () => void }) {
   const [msg, setMsg] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [alertInfo, setAlertInfo] = useState<Record<string, any> | null>(null)
+  const [alertMsg, setAlertMsg] = useState<string | null>(null)
   const [keyChanged, setKeyChanged] = useState(false)
   const [bot, setBot] = useState<{ running?: boolean; mode?: string } | null>(null)
 
   useEffect(() => {
     request<Config>('/api/config').then((c) => { setCfg(c); setDraft(c) }).catch(() => undefined)
+    api.alertStatus().then(setAlertInfo).catch(() => undefined)
   }, [])
 
   useEffect(() => {
@@ -209,6 +212,84 @@ export default function Settings({ onOpenBot }: { onOpenBot?: () => void }) {
           )}
           <button className="jqbtn primary" onClick={save} disabled={saving}>
             {saving ? '保存中…' : '保存并生效'}
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <h2>钉钉实时面板</h2>
+            <p>改完保存即时生效，告警服务每轮重新读这份配置，不用重启</p>
+          </div>
+          <span className={`set-tag ${alertInfo?.service === 'active' ? '' : 'warn'}`}>
+            服务 {alertInfo?.service === 'active' ? '运行中' : (alertInfo?.service ?? '未知')}
+          </span>
+        </div>
+        {alertMsg && <div className="toast">{alertMsg}</div>}
+        <div className="set-body">
+          <div className="set-grid">
+            <Field label="面板开关" hint="关掉后卡片和告警都停">
+              <select value={String(draft.alert_enabled)} onChange={(e) => set('alert_enabled', e.target.value === 'true')}>
+                <option value="true">开启</option>
+                <option value="false">关闭</option>
+              </select>
+            </Field>
+            <Field label="刷新间隔（分钟）" hint="最小 1，默认 5">
+              <input type="number" min={1} max={120} value={Number(draft.alert_digest_min ?? 5)}
+                onChange={(e) => set('alert_digest_min', Number(e.target.value))} />
+            </Field>
+            <Field label="零信号提醒（小时）" hint="超过这么久没触发提醒一次，0 关闭">
+              <input type="number" min={0} max={720} value={Number(draft.alert_zero_hours ?? 24)}
+                onChange={(e) => set('alert_zero_hours', Number(e.target.value))} />
+            </Field>
+            <Field label="额外文字摘要" hint="开着每轮多发一条文字">
+              <select value={String(draft.alert_text_digest)} onChange={(e) => set('alert_text_digest', e.target.value === 'true')}>
+                <option value="false">只刷面板</option>
+                <option value="true">面板 + 文字</option>
+              </select>
+            </Field>
+            <Field label="面板所在群" hint="群 openConversationId，换群后点重建面板">
+              <input value={String(draft.alert_card_group ?? '')} spellCheck={false}
+                onChange={(e) => set('alert_card_group', e.target.value)} />
+            </Field>
+            <Field label="告警机器人" hint="robotCode，发文字用">
+              <input value={String(draft.alert_robot_code ?? '')} spellCheck={false}
+                onChange={(e) => set('alert_robot_code', e.target.value)} />
+            </Field>
+            <Field label="接收人姓名">
+              <input value={String(draft.alert_to ?? '')} onChange={(e) => set('alert_to', e.target.value)} />
+            </Field>
+            <Field label="接收人 userId">
+              <input value={String(draft.alert_user_id ?? '')} spellCheck={false}
+                onChange={(e) => set('alert_user_id', e.target.value)} />
+            </Field>
+            <div className="set-tips">
+              <b>通道自检</b>
+              <span>
+                卡片{alertInfo?.card_biz_id ? '已创建' : '未创建'}，
+                {alertInfo?.last_signal ? '有触发记录' : '还没触发过'}。
+                先保存，再点发送测试。
+              </span>
+            </div>
+          </div>
+        </div>
+        <div className="set-foot set-foot-flush">
+          <span className="set-note">保存后按新配置推送</span>
+          <button className="jqbtn" onClick={async () => {
+            try {
+              const r: any = await api.alertTest()
+              setAlertMsg(r.ok ? `测试消息已发出（${r.to}）` : '发送失败，检查群和机器人配置')
+            } catch (e) { setAlertMsg(String(e instanceof Error ? e.message : e)) }
+          }}>发送测试</button>
+          <button className="jqbtn" onClick={async () => {
+            try {
+              await api.alertRefresh()
+              setAlertMsg('已请求重建面板，下一个周期会发一张新的')
+            } catch (e) { setAlertMsg(String(e instanceof Error ? e.message : e)) }
+          }}>重建面板</button>
+          <button className="jqbtn primary" onClick={save} disabled={saving}>
+            {saving ? '保存中…' : '保存告警配置'}
           </button>
         </div>
       </section>

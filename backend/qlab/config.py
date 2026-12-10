@@ -35,6 +35,16 @@ class Settings(BaseSettings):
     trailing_start: float = 0.04
     trailing_gap: float = 0.03
 
+    # 钉钉告警 / 实时面板（在网页「设置」里改，服务每轮重新读）
+    alert_enabled: bool = True
+    alert_to: str = "刘立伟"
+    alert_user_id: str = "275163176921191116"
+    alert_robot_code: str = "dinglhpmtzc8i8ocwc3n"
+    alert_card_group: str = "cidnZKhl3E7xsygsHnAhfKZZQ=="
+    alert_digest_min: int = 5
+    alert_zero_hours: float = 24.0
+    alert_text_digest: bool = False
+
     # 运行节奏
     poll_seconds: int = 20
 

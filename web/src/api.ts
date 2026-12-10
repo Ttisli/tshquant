@@ -117,6 +117,9 @@ export const api = {
     request<{ content: string; bytes: number; editable: boolean }>(
       `/api/strategies/${scope}/${encodeURIComponent(name)}/source`,
     ),
+  alertStatus: () => request<Record<string, any>>('/api/alert'),
+  alertTest: () => request<Record<string, any>>('/api/alert/test', { method: 'POST' }),
+  alertRefresh: () => request<Record<string, any>>('/api/alert/refresh', { method: 'POST' }),
   deleteStrategy: (scope: string, name: string) =>
     request<{ ok: boolean; deleted: string }>(`/api/strategies/${scope}/${encodeURIComponent(name)}`, {
       method: 'DELETE',

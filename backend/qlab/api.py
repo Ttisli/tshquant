@@ -724,6 +724,66 @@ def _bot_strategy_dir(scope: str, user: str) -> Path:
     raise HTTPException(status_code=400, detail="scope 只能是 private 或 mine")
 
 
+# ---------- 钉钉告警面板 ----------
+def _alert_service_state() -> str:
+    try:
+        out = subprocess.run(["systemctl", "show", "qlab-alert", "-p", "ActiveState", "--value"],
+                             capture_output=True, text=True, timeout=8).stdout.strip()
+        return out or "unknown"
+    except Exception:                                  # noqa: BLE001
+        return "unknown"
+
+
+@app.get("/api/alert")
+def alert_status(user: str = Depends(current_user)) -> dict:
+    """面板用的告警配置与状态：和设置页读写的是同一份运行配置。"""
+    snap = app.state.runtime.snapshot()
+    state_path = settings.db_path.parent / "alert_state.json"
+    st = {}
+    try:
+        st = json.loads(state_path.read_text())
+    except Exception:                                  # noqa: BLE001
+        pass
+    return {
+        "service": _alert_service_state(),
+        "config": {k: snap.get(k) for k in (
+            "alert_enabled", "alert_to", "alert_user_id", "alert_robot_code",
+            "alert_card_group", "alert_digest_min", "alert_zero_hours", "alert_text_digest")},
+        "card_biz_id": st.get("card_biz_id"),
+        "last_signal": st.get("last_signal"),
+        "last_digest_slot": st.get("last_digest_slot"),
+        "sent": st.get("sent") or {},
+    }
+
+
+@app.post("/api/alert/test")
+def alert_test(user: str = Depends(current_user)) -> dict:
+    """立刻推一条测试消息，验证群/机器人配置是否可用。"""
+    import qlab.alerts as alerts
+    alerts.reload_config()
+    ok = alerts.push("【QuantLab】测试消息：面板通道正常。")
+    return {"ok": ok, "to": alerts.ALERT_TO, "group": alerts.CARD_GROUP,
+            "error": "" if ok else getattr(alerts, "LAST_ERROR", "")}
+
+
+@app.post("/api/alert/refresh")
+def alert_refresh(user: str = Depends(current_user)) -> dict:
+    """立即重建面板卡片（换了群或卡片失效时用）。"""
+    import qlab.alerts as alerts
+    alerts.reload_config()
+    state_path = settings.db_path.parent / "alert_state.json"
+    st = {}
+    try:
+        st = json.loads(state_path.read_text())
+    except Exception:                                  # noqa: BLE001
+        pass
+    st.pop("card_biz_id", None)
+    st["last_digest_slot"] = 0
+    state_path.write_text(json.dumps(st, ensure_ascii=False))
+    log.info("面板卡片已请求重建（操作人 %s）", user)
+    return {"ok": True}
+
+
 @app.get("/api/bot")
 def bot_status(user: str = Depends(current_user)) -> dict:
     return app.state.bot.snapshot()
