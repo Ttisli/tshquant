@@ -91,6 +91,13 @@ def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[
         try:
             resp = _client(verify).request(method, UPSTREAM + path, headers=headers, content=body)
             payload = resp.content
+            # Cloudflare 拦 IP 时会回 200 + 一整页 HTML，不是 JSON；
+            # 放过去 freqtrade 会拿 HTML 当行情解析，报 ExchangeNotAvailable，还把这页写进日志。
+            if resp.status_code == 200 and payload and payload.lstrip()[:1] not in (b"{", b"["):
+                _reset_clients()                          # 换条隧道重试，别让坏页当数据
+                last_error = "upstream html"
+                time.sleep(0.3 * (attempt + 1))
+                continue
             if resp.status_code == 200 and payload:
                 try:
                     code = json.loads(payload).get("code")
