@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from './api'
+import { publishDone, publishJob } from './jobSync'
 
-type Props = { scope: string; name: string; onClose: () => void; onSaved?: () => void }
+type Props = { scope: string; name: string; onClose: () => void; onSaved?: () => void; onOpenWorkbench?: () => void }
 
 const DAY = 86400_000
 
@@ -11,7 +12,7 @@ function today(offset = 0) {
   return d.toLocaleDateString('sv-SE')
 }
 
-export default function StrategyStudio({ scope, name, onClose, onSaved }: Props) {
+export default function StrategyStudio({ scope, name, onClose, onSaved, onOpenWorkbench }: Props) {
   const [code, setCode] = useState('')
   const [dirty, setDirty] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
@@ -58,11 +59,20 @@ export default function StrategyStudio({ scope, name, onClose, onSaved }: Props)
     try {
       const list = await api.pairs()
       const universe = list.swap.length ? list.swap : list.default
-      const r = await api.createBacktestJob({
+      const req = {
         strategy: name.replace(/\.py$/, ''), scope, pairs: universe,
         start, end, wallet, stake, max_open: maxOpen,
-      } as any)
+      }
+      const r = await api.createBacktestJob(req as any)
       setJobId(r.job_id)
+      // 和回测工作台共享同一个任务：提交即同步
+      const ref = {
+        id: r.job_id, strategy: req.strategy, scope, created: Date.now(),
+        params: { start, end, wallet, stake, maxOpen, pairs: universe },
+        origin: 'strategy',
+      }
+      publishJob(ref)
+      setMsg('回测已提交，回测工作台用的是同一个任务')
       if (jobTimer.current) window.clearInterval(jobTimer.current)
       jobTimer.current = window.setInterval(async () => {
         try {
@@ -72,6 +82,7 @@ export default function StrategyStudio({ scope, name, onClose, onSaved }: Props)
             window.clearInterval(jobTimer.current as number)
             jobTimer.current = null
             setBusy(false)
+            publishDone(ref)
           }
         } catch { /* 忽略单次失败 */ }
       }, 2000)
@@ -180,7 +191,18 @@ export default function StrategyStudio({ scope, name, onClose, onSaved }: Props)
           <div className="bt-tabs">
             <button className={tab === 'log' ? 'on' : ''} onClick={() => setTab('log')}>日志</button>
             <button className={tab === 'err' ? 'on' : ''} onClick={() => setTab('err')}>结果 / 错误</button>
-            {job?.status && <span className="muted" style={{ marginLeft: 'auto' }}>任务 {job.status}</span>}
+            {job?.status && (
+              <span className="muted studio-task" style={{ marginLeft: 'auto' }}>
+                任务 {job.status === 'queued' ? `排队中${job.queue_ahead ? `（前 ${job.queue_ahead} 个）` : ''}`
+                  : job.status === 'running' ? '回测中'
+                  : job.status === 'done' ? '已完成'
+                  : job.status === 'canceled' ? '已取消'
+                  : job.status === 'error' ? '失败' : job.status}
+                {onOpenWorkbench && (
+                  <button className="linkbtn" onClick={onOpenWorkbench}>在回测工作台查看</button>
+                )}
+              </span>
+            )}
           </div>
           <pre className="bt-console">
             {tab === 'log'

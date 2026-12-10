@@ -8,6 +8,7 @@ import Settings from './pages/Settings'
 import Strategies from './pages/Strategies'
 import Workbench from './pages/Workbench'
 import { BotSnapshot, LogLine, Status, api, auth, botApi, wsUrl } from './api'
+import { subscribeJob } from './jobSync'
 
 type Tab = 'workbench' | 'bot' | 'market' | 'data' | 'strategies' | 'logs' | 'settings'
 
@@ -29,6 +30,7 @@ export default function App() {
   const [live, setLive] = useState<LogLine[]>([])
   const [error, setError] = useState<string | null>(null)
   const [bot, setBot] = useState<BotSnapshot | null>(null)
+  const [btJob, setBtJob] = useState<{ id: string; status: string; strategy?: string } | null>(null)
 
   useEffect(() => {
     if (!authed) return
@@ -67,6 +69,28 @@ export default function App() {
     return () => window.clearInterval(id)
   }, [authed])
 
+  // 回测任务只有一个池子：不管从策略管理还是工作台提交，顶栏都显示同一个
+  useEffect(() => {
+    if (!authed) return
+    let stop = false
+    const tick = async () => {
+      try {
+        const list = await api.backtestJobs()
+        if (stop) return
+        const active = list.find((j) => j.status === 'running' || j.status === 'queued') ?? null
+        setBtJob(active ? {
+          id: String(active.id), status: String(active.status),
+          strategy: String((active.request as any)?.strategy ?? ''),
+        } : null)
+      } catch { /* 忽略 */ }
+    }
+    tick()
+    const id = window.setInterval(tick, 8000)
+    // 刚提交的任务不用等下一轮轮询
+    const off = subscribeJob(() => { window.setTimeout(tick, 800) })
+    return () => { stop = true; window.clearInterval(id); off() }
+  }, [authed])
+
   if (!authed) return <Auth onDone={() => setAuthed(true)} />
 
   return (
@@ -77,6 +101,13 @@ export default function App() {
           <span className="nav-on">量化交易终端</span>
         </nav>
         <div className="spacer" />
+        {btJob && (
+          <button className="pill backtest-pill" onClick={() => setTab('workbench')}
+            title="回测任务（策略管理和回测工作台共用）">
+            {btJob.status === 'queued' ? '回测排队' : '回测中'}
+            <span className="pill-strategy"> · {btJob.strategy}</span>
+          </button>
+        )}
         <span className={bot?.running ? 'pill on' : 'pill'}
           style={{ background: bot?.running ? '#1f6f4a' : '#22304a', color: '#dbe6f2', border: 0 }}
           title="交易机器人：跑你选的策略，在 OKX 模拟盘真实下单">
@@ -107,7 +138,7 @@ export default function App() {
           {tab === 'bot' && <Bot />}
           {tab === 'market' && <Market pairs={status?.pairs ?? ['BTC/USDT:USDT']} />}
           {tab === 'data' && <Data />}
-          {tab === 'strategies' && <Strategies />}
+          {tab === 'strategies' && <Strategies onOpenWorkbench={() => setTab('workbench')} />}
           {tab === 'logs' && <Logs live={live} />}
           {tab === 'settings' && <Settings />}
         </div>

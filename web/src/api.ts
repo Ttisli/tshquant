@@ -127,6 +127,7 @@ export const api = {
   createBacktestJob: (body: Record<string, unknown>) =>
     request<{ job_id: string; status: string }>('/api/backtest/jobs', { method: 'POST', body: JSON.stringify(body) }),
   backtestJob: (id: string) => request<Record<string, any>>(`/api/backtest/jobs/${id}`),
+  backtestJobs: () => request<Record<string, any>[]>('/api/backtest/jobs'),
   pauseJob: (id: string) => request<{ paused: boolean }>(`/api/backtest/jobs/${id}/pause`, { method: 'POST' }),
   resumeJob: (id: string) => request<{ paused: boolean }>(`/api/backtest/jobs/${id}/resume`, { method: 'POST' }),
   cancelJob: (id: string) => request<{ canceled: boolean }>(`/api/backtest/jobs/${id}/cancel`, { method: 'POST' }),

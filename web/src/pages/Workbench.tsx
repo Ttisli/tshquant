@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Area,
   AreaChart,
@@ -13,6 +13,7 @@ import {
   YAxis,
 } from 'recharts'
 import { FtStrategy, HistoryItem, api } from '../api'
+import { JobRef, lastJobId, publishJob, subscribeJob } from '../jobSync'
 
 type Job = { id: string; status: string; paused?: boolean; queue_ahead?: number; result?: any; error?: string; created: number }
 type Section = 'overview' | 'trades' | 'daily' | 'log' | 'perf' | 'code' | 'history'
@@ -38,12 +39,14 @@ export default function Workbench() {
   const [stake, setStake] = useState<number>(savedParams.stake ?? 150)
   const [maxOpen, setMaxOpen] = useState(10)
   const [job, setJob] = useState<Job | null>(null)
+  const [adopted, setAdopted] = useState<any>(null)   // 从别处同步过来的任务参数
   const [section, setSection] = useState<Section>('overview')
   const [tab, setTab] = useState<Tab>('detail')
   const [msg, setMsg] = useState<string | null>(null)
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [groupDay, setGroupDay] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
+  const pickNow = useRef('')
 
   useEffect(() => {
     api.strategies().then((r) => {
@@ -64,18 +67,86 @@ export default function Workbench() {
       } else if (list.length) setCurrent(list[0].class)
     }).catch(() => undefined)
     api.pairs().then((r) => { setPairs(r.swap); setSelected(r.swap) }).catch(() => undefined)
-    const last = localStorage.getItem('qlab_last_job')
-    if (last) api.backtestJob(last).then((j) => setJob(j as Job)).catch(() => undefined)
+    adoptJob()
     api.backtestHistory().then(setHistory).catch(() => undefined)
   }, [])
+
+  // 接住后端最新任务：正在跑/排队的优先，其次上次那个，再其次最近一次
+  // 任务池是内存的，后端重启会清空，这时退回历史里最近一条，保证页面不会空着
+  async function adoptJob(id?: string) {
+    const wanted = id ?? lastJobId()
+    try {
+      const list = await api.backtestJobs()
+      const active = list.find((j) => j.status === 'running' || j.status === 'queued')
+      const target = active ?? (wanted ? list.find((j) => j.id === wanted) : undefined) ?? list[0]
+      if (target) { setJob(target as Job); setAdopted(target.request ?? null); return }
+    } catch { /* 列表取不到就按 id 单个取 */ }
+    try {
+      if (wanted) { setJob((await api.backtestJob(wanted)) as Job); return }
+    } catch { /* 继续退回历史 */ }
+    try {
+      const hist = await api.backtestHistory()
+      setHistory(hist)
+      const last = (wanted && hist.find((h) => h.id === wanted)) || hist[0]
+      if (!last) return
+      const full = await api.historyItem(last.id)
+      setJob({ id: last.id, status: 'done', result: full, created: Number(last.finished ?? 0) })
+      setAdopted({ strategy: last.strategy, scope: last.scope, pairs: last.pairs,
+        start: last.start, end: last.end, wallet: last.wallet, stake: last.stake, max_open: last.max_open })
+    } catch { /* 历史也没有就保持空白 */ }
+  }
+
+  // 策略管理那边点了运行回测 → 这里立刻切到同一个任务
+  useEffect(() => {
+    return subscribeJob((msg) => {
+      if (msg.type === 'job') {
+        setSection('overview'); setTab('detail')
+        setJob({ id: msg.ref.id, status: 'queued', created: Date.now() / 1000 })
+        setMsg(`策略管理提交了回测：${msg.ref.strategy ?? ''}`)
+        api.backtestJob(msg.ref.id).then((j) => {
+          setJob(j as Job)
+          setAdopted((j as any).request ?? null)
+        }).catch(() => undefined)
+      } else {
+        api.backtestHistory().then(setHistory).catch(() => undefined)
+      }
+    })
+  }, [])
+
+  // 从别的标签页切回来时对齐一次
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === 'visible') {
+        adoptJob()
+        api.backtestHistory().then(setHistory).catch(() => undefined)
+      }
+    }
+    document.addEventListener('visibilitychange', onShow)
+    window.addEventListener('focus', onShow)
+    return () => {
+      document.removeEventListener('visibilitychange', onShow)
+      window.removeEventListener('focus', onShow)
+    }
+  }, [])
+
+  useEffect(() => {
+    pickNow.current = pick
+  }, [pick])
 
   useEffect(() => {
     if (!pick) return
     const [pScope, pFile] = pick.split('|')
     if (!pScope || !pFile) return
+    // 同步任务会中途换策略，晚到的响应不能盖掉新选的那份
     api.strategySource(pScope, pFile)
-      .then((r) => { setCode(r.content); setDirty(false) })
-      .catch((e) => { setCode(''); setMsg(String(e instanceof Error ? e.message : e)) })
+      .then((r) => {
+        if (pickNow.current !== pick) return
+        setCode(r.content); setDirty(false)
+      })
+      .catch((e) => {
+        if (pickNow.current !== pick) return
+        setCode(''); setMsg(String(e instanceof Error ? e.message : e))
+      })
   }, [pick])
 
   useEffect(() => {
@@ -99,6 +170,29 @@ export default function Workbench() {
     }, 2500)
     return () => clearInterval(id)
   }, [job])
+
+  // 同步过来的任务：参数和策略选择一起对齐，避免出现「跑的是 A、选择框显示 B」
+  useEffect(() => {
+    if (!adopted) return
+    if (adopted.start) setStart(adopted.start)
+    if (adopted.end) setEnd(adopted.end)
+    if (adopted.wallet) setWallet(Number(adopted.wallet))
+    if (adopted.stake || adopted.margin_per_trade) setStake(Number(adopted.stake ?? adopted.margin_per_trade))
+    if (adopted.max_open) setMaxOpen(Number(adopted.max_open))
+    if (Array.isArray(adopted.pairs) && adopted.pairs.length) setSelected(adopted.pairs)
+    const all = [
+      ...privateList.map((x) => ({ ...x, scope: 'private' as const })),
+      ...mineList.map((x) => ({ ...x, scope: 'mine' as const })),
+    ]
+    const hit = all.find((x) => x.class === adopted.strategy)
+    if (hit) {
+      setPick(`${hit.scope}|${hit.file}`)
+      setScope(hit.scope)
+      setCurrent(hit.class)
+    } else if (adopted.strategy) {
+      setCurrent(String(adopted.strategy))
+    }
+  }, [adopted, privateList, mineList])
 
   const r = job?.result
   const s = r?.summary
@@ -262,7 +356,11 @@ export default function Workbench() {
         engine: 'freqtrade', strategy: current, scope,
         pairs: selected, start, end, stake, wallet, max_open: maxOpen,
       })
-      localStorage.setItem('qlab_last_job', j.job_id)
+      const ref: JobRef = {
+        id: j.job_id, strategy: current, scope, created: Date.now(),
+        params: { start, end, wallet, stake, maxOpen, pairs: selected }, origin: 'workbench',
+      }
+      publishJob(ref)
       setJob({ id: j.job_id, status: 'queued', created: Date.now() / 1000 })
       setSection('overview')
       setTab('detail')

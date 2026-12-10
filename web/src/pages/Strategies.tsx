@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { FtStrategy, api } from '../api'
 import StrategyStudio from '../StrategyStudio'
 
-export default function Strategies() {
+export default function Strategies({ onOpenWorkbench }: { onOpenWorkbench?: () => void }) {
   const [active, setActive] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
   const [newName, setNewName] = useState('')
@@ -84,6 +84,7 @@ export default function Strategies() {
         name={editing.name}
         onClose={() => { setEditing(null); setDirty(false); reload() }}
         onSaved={reload}
+        onOpenWorkbench={onOpenWorkbench}
       />
     )
   }
