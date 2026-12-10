@@ -293,6 +293,111 @@ def health_checks(st: dict) -> list[tuple[str, str]]:
     return out
 
 
+def _gateway_alive() -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8123/healthz", timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _ws_line() -> str:
+    ws = _load(WS_STATE, {})
+    if not ws:
+        return "哨兵 无状态文件"
+    age = time.time() - Path(WS_STATE).stat().st_mtime if Path(WS_STATE).exists() else 1e9
+    hist = ws.get("history") or []
+    last = hist[-1] if hist else {}
+    ts = datetime.fromtimestamp(last.get("ts", 0) / 1000).strftime("%H:%M") if last.get("ts") else "-"
+    state = "在线" if ws.get("connected") else "断线"
+    if age > 300:
+        state += f"（状态 {int(age)}s 未更新）"
+    if last:
+        return (f"哨兵 {state} · {ts} 批 {last.get('n', 0)}/18 · "
+                f"中位 {last.get('median_ms', 0)}ms · 重连 {ws.get('reconnects', 0)} 次")
+    return f"哨兵 {state}"
+
+
+def _bot_line() -> str:
+    d = _load(DESIRED, {})
+    desired = d.get("state", "")
+    alive = _bot_unit_active()
+    strat = str(d.get("strategy") or "")
+    pos = _open_count()
+    if alive:
+        return f"机器人 运行中{(' · ' + strat) if strat else ''} · 持仓 {pos if pos is not None else '?'} 笔"
+    if desired == "running":
+        return "机器人 **未在运行**（期望运行，守护会被拉起）"
+    return "机器人 已停止"
+
+
+def _gateway_line() -> str:
+    blocks = _gateway_blocks(300)
+    alive = _gateway_alive()
+    if not alive:
+        return "网关 **不可达**"
+    if blocks >= 10:
+        return f"网关 被挡 {blocks} 次（5 分钟内，多为出口 IP 被 Cloudflare 拦）"
+    return f"网关 正常 · 5 分钟被挡 {blocks} 次"
+
+
+def _last_signal_text(st: dict) -> str:
+    ts = float(st.get("last_signal", 0) or 0)
+    if not ts:
+        return "—"
+    return datetime.fromtimestamp(ts).strftime("%m-%d %H:%M")
+
+
+def _pattern_detail() -> list[str]:
+    """只列有形态的币，最多 4 个，写清它卡在哪一条。"""
+    out = []
+    for pair in _pairs():
+        try:
+            d = _rest(f"/api/v1/pair_candles?pair={pair}&timeframe=5m&limit=400")
+        except Exception:
+            continue
+        cols = d.get("columns") or []
+        rows = d.get("data") or []
+        if not rows:
+            continue
+        idx = {c: i for i, c in enumerate(cols)}
+        cur, prev = rows[-1], rows[-2]
+
+        def g(r, n):
+            v = r[idx[n]] if n in idx and idx[n] < len(r) else None
+            return float(v) if v not in (None, "") else None
+
+        bear, bull, valid = g(cur, "bearish_hs_1h"), g(cur, "bullish_hs_1h"), g(cur, "pattern_valid")
+        if not (bear or bull):
+            continue
+        close, ema = g(cur, "close"), g(cur, "ema200")
+        up, lo = g(cur, "neckline_upper_1h"), g(cur, "neckline_lower_1h")
+        name = pair.split("/")[0]
+        tag = "顶" if bear else "底"
+        bits = [f"**{name}** {tag}"]
+        if up and close:
+            bits.append(f"上 {(close / up - 1) * 100:+.2f}%")
+        if lo and close:
+            bits.append(f"下 {(close / lo - 1) * 100:+.2f}%")
+        if ema and close:
+            bits.append("EMA上方" if close > ema else "EMA下方")
+        if bear:
+            pcl, pup = g(prev, "close"), g(prev, "neckline_upper_1h")
+            crossed = bool(pup and pcl and up and pcl > pup and close <= up)
+            bits.append("穿越✓" if crossed else "等穿越")
+            if lo and close and close <= lo:
+                bits.append("已破下沿")
+        else:
+            pcl, plo = g(prev, "close"), g(prev, "neckline_lower_1h")
+            crossed = bool(plo and pcl and lo and pcl < plo and close >= lo)
+            bits.append("穿越✓" if crossed else "等穿越")
+            if up and close and close >= up:
+                bits.append("已破上沿")
+        bits.append("有效" if valid else "无效")
+        out.append(" · ".join(bits))
+    return out[:4]
+
+
 def _health_round(st: dict) -> None:
     for kind, text in health_checks(st):
         last = float((st.get("sent") or {}).get(kind, 0) or 0)
@@ -314,19 +419,36 @@ def _digest_round(st: dict) -> None:
     snap = signal_snapshot()
     if snap["fired"]:
         st["last_signal"] = snap["ts"]
-    st["last_signal"] = st.get("last_signal") or snap["ts"]
 
     ts = datetime.fromtimestamp(snap["ts"]).strftime("%H:%M")
     pos = _open_count()
-    body = (f"**{ts} · {snap['pairs']} 个币 · 5m**\n\n"
-            f"形态 顶 {snap['bear']} / 底 {snap['bull']}　有效 {snap['valid']}\n\n"
-            f"已破上颈线 {snap['under_up']}　EMA200 下方 {snap['ema_down']}\n\n")
-    body += (f"**触发：{'、'.join(snap['fired'])}**\n\n" if snap["fired"] else "触发 无\n\n")
+
+    lines = [
+        f"**{ts} · {snap['pairs']} 个币 · 5m 收盘**",
+        "",
+        _bot_line(),
+        _gateway_line(),
+        _ws_line(),
+        "",
+        f"**信号** 顶 {snap['bear']} / 底 {snap['bull']} · 有效 {snap['valid']}",
+        f"已破上颈线 {snap['under_up']} · EMA200 下方 {snap['ema_down']} · 持仓 {pos if pos is not None else '?'} 笔",
+    ]
+    if snap["fired"]:
+        lines.append(f"**触发 {'、'.join(snap['fired'])}**")
+    else:
+        lines.append(f"触发 无 · 上次触发 {_last_signal_text(st)}")
     if snap["cross_dn"] or snap["cross_up"]:
-        body += f"本根穿越 下破 {snap['cross_dn']} / 上破 {snap['cross_up']}\n\n"
-    if pos is not None:
-        body += f"持仓 {pos} 笔"
-    card_upsert(st, {"title": "QuantLab · 实时信号", "body": body,
+        lines.append(f"本根穿越 下破 {snap['cross_dn']} / 上破 {snap['cross_up']}")
+    detail = _pattern_detail()
+    if detail:
+        lines.append("")
+        lines.append("**形态明细**")
+        lines.extend(detail)
+    else:
+        lines.append("")
+        lines.append("_当前没有形态，等 1 小时图出新枢轴_")
+
+    card_upsert(st, {"title": "QuantLab · 实时信号", "body": "\n".join(lines),
                      "foot": f"最后更新 {ts} · 每 5 分钟原地刷新"})
 
     if TEXT_DIGEST:
