@@ -203,8 +203,9 @@ def _card_create() -> str:
 def _card_update(biz: str, data: dict) -> bool:
     msg = {"version": "v1.0", "updateDataModel": {"surfaceId": CARD_SURFACE, "path": "/", "value": data}}
     content = json.dumps([json.dumps(msg, ensure_ascii=False)], ensure_ascii=False)
+    # 卡片创建后是「生成中」，必须收尾一次才会渲染；之后每帧都带 FINISH 保持一致
     return _run_dws([DWS, "chat", "message", "update-a2ui-card", "--biz-id", biz,
-                     "--content", content, "--flow-status", "PROCESSING", "--yes", "--format", "json"])
+                     "--content", content, "--flow-status", "FINISH", "--yes", "--format", "json"])
 
 
 def card_upsert(st: dict, data: dict) -> None:
@@ -249,28 +250,40 @@ def _gateway_blocks(window_sec: int = 300) -> int:
     return n
 
 
+def _streak(st: dict, kind: str, ok: bool) -> int:
+    """连续成立次数：偶发抖动不该叫醒人，连续两轮才算真的。"""
+    sk = st.setdefault("streak", {})
+    sk[kind] = 0 if ok else int(sk.get(kind, 0)) + 1
+    return sk[kind]
+
+
 def health_checks(st: dict) -> list[tuple[str, str]]:
-    """返回 [(告警类型, 文案)]；静默期内的不重复推。"""
+    """每一轮体检：返回要推的告警。每类要求连续两轮不健康才推，抖动不叫醒人。"""
     out: list[tuple[str, str]] = []
     now = time.time()
     desired = _load(DESIRED, {}).get("state")
 
-    if desired == "running" and not _bot_unit_active():
-        out.append(("bot_down", "⚠️ 机器人没在跑\n期望状态是运行，但 qlab-bot 单元不在，守护一分钟内会重拉，超过两分钟没恢复就要看一眼"))
+    bot_ok = not (desired == "running") or _bot_unit_active()
+    if _streak(st, "bot_down", bot_ok) >= 2:
+        out.append(("bot_down", "⚠️ 机器人没在跑\n期望状态是运行，但 qlab-bot 单元不在；守护一分钟内会重拉，超过两分钟还没起来就要看一眼"))
 
     blocks = _gateway_blocks()
-    if blocks >= 10:
-        out.append(("gateway_blocked", f"⚠️ 网关被挡 {blocks} 次（5 分钟内）\n多半是代理出口 IP 被 OKX 前面的 Cloudflare 拦，切换节点后会自愈；持续超过十分钟我来换出口"))
+    if _streak(st, "gateway_blocked", blocks < 10) >= 2:
+        out.append(("gateway_blocked", f"⚠️ 网关被挡 {blocks} 次（5 分钟内）\n多半是代理出口 IP 被 OKX 前面的 Cloudflare 拦；换节点会自愈，持续十分钟以上我来换出口"))
 
     ws = _load(WS_STATE, {})
     age = now - Path(WS_STATE).stat().st_mtime if Path(WS_STATE).exists() else 1e9
-    if age > 180 or not ws.get("connected"):
+    ws_ok = age <= 300 and bool(ws.get("connected"))
+    if _streak(st, "ws_stale", ws_ok) >= 2:
         out.append(("ws_stale", f"⚠️ 行情哨兵异常\n状态文件 {int(age)} 秒没更新，connected={ws.get('connected')}，可能是 WebSocket 掉线且没重连"))
 
+    reach_ok, err = True, ""
     try:
         _rest("/api/v1/status")
-    except Exception as exc:                          # noqa: BLE001
-        out.append(("rest_down", f"⚠️ 机器人接口不可达\n{type(exc).__name__}，下单和持仓都读不到，先看 qlab-bot 是否活着"))
+    except Exception as exc:                      # noqa: BLE001
+        reach_ok, err = False, type(exc).__name__
+    if _streak(st, "rest_down", reach_ok) >= 2:
+        out.append(("rest_down", f"⚠️ 机器人接口不可达\n{err}，下单和持仓都读不到，先看 qlab-bot 是否活着"))
 
     last_signal = float(st.get("last_signal", 0) or 0)
     if last_signal and now - last_signal > ZERO_HOURS * 3600:
@@ -278,52 +291,6 @@ def health_checks(st: dict) -> list[tuple[str, str]]:
         out.append(("zero_signal", f"ℹ️ 已经 {hours} 小时没有触发信号\n策略条件没变，是行情没给到；想更灵敏可以改参数，但今天验证过放松会亏，别急着动"))
 
     return out
-
-
-def _health_round(st: dict) -> None:
-    for kind, text in health_checks(st):
-        last = float((st["sent"] or {}).get(kind, 0) or 0)
-        if time.time() - last < COOLDOWN.get(kind, 600):
-            continue
-        if push(text):
-            st["sent"][kind] = time.time()
-            log.info("已推送告警 %s", kind)
-
-
-def _digest_round(st: dict) -> None:
-    now = time.time()
-    slot = int(now // (DIGEST_MIN * 60))
-    if slot <= st["last_digest_slot"]:
-        return
-    # K 线收盘后留 45 秒给交易所确认，没到就先等着，下一圈再来
-    if (now % (DIGEST_MIN * 60)) < 45:
-        return
-    snap = signal_snapshot()
-    if snap["fired"]:
-        st["last_signal"] = snap["ts"]
-    st["last_signal"] = st.get("last_signal") or snap["ts"]
-
-    # 实时面板：同一张卡片原地刷新，不制造未读
-    ts = datetime.fromtimestamp(snap["ts"]).strftime("%H:%M")
-    pos = _open_count()
-    body = (f"**{ts} · {snap['pairs']} 个币 · 5m**\n\n"
-            f"形态 顶 {snap['bear']} / 底 {snap['bull']}　有效 {snap['valid']}\n\n"
-            f"已破上颈线 {snap['under_up']}　EMA200 下方 {snap['ema_down']}\n\n")
-    if snap["fired"]:
-        body += f"**触发：{'、'.join(snap['fired'])}**\n\n"
-    else:
-        body += "触发 无\n\n"
-    if snap["cross_dn"] or snap["cross_up"]:
-        body += f"本根穿越 下破 {snap['cross_dn']} / 上破 {snap['cross_up']}\n\n"
-    if pos is not None:
-        body += f"持仓 {pos} 笔"
-    card_upsert(st, {"title": "QuantLab · 实时信号", "body": body,
-                     "foot": f"最后更新 {ts} · 每 5 分钟原地刷新"})
-
-    if TEXT_DIGEST:
-        push(digest_text(snap))
-    st["last_digest_slot"] = slot
-    log.info("面板刷新 slot=%s 触发=%s", slot, snap["fired"])
 
 
 def run() -> None:
