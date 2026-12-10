@@ -139,22 +139,36 @@ export default function Bot() {
   const totalOpen = useMemo(
     () => (snap?.open_trades ?? []).reduce((a, t) => a + (t.profit_abs ?? 0), 0), [snap])
   // 日志只留末尾 N 行并按级别上色；停在底部就跟随，翻上去看历史时不拽回来
-  const logLines = useMemo(() => {
-    const all = snap?.log ?? []
-    // 心跳、钱包同步、撤单检查每分钟都写，留着把真正的问题淹了
-    const quiet = rawLog ? all : all.filter((l) => !/Bot heartbeat|Wallets synced|Updating \d+ open orders/.test(l))
-    // 上游返回 Cloudflare 错误页时，整段 HTML 会被写进日志，这里折叠成一行
-    const isHtml = (l: string) => /^\s*<\/?[a-zA-Z!]/.test(l) || /^\s*<!--/.test(l)
-    const kept = quiet.filter((l) => !isHtml(l))
-    const dropped = quiet.length - kept.length
-    const out = kept.slice(-logLimit)
-    if (dropped > 0) out.push(`…已折叠 ${dropped} 行 HTML 响应体`)
-    return out
-  }, [snap?.log, logLimit, rawLog])
   const logLevel = (line: string) =>
     /ERROR|Traceback|Exception/.test(line) ? 'lv-err'
       : /WARNING/.test(line) ? 'lv-warn'
       : /INFO/.test(line) ? 'lv-info' : 'lv-dim'
+  // 日志整理：滤心跳噪音、连续重复行合并成 ×N、错误附带的多行响应体折算成「+N 行」
+  const logLines = useMemo(() => {
+    const all = snap?.log ?? []
+    const noise = (l: string) => !rawLog && /Bot heartbeat|Wallets synced|Updating \d+ open orders/.test(l)
+    const isHead = (l: string) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ - /.test(l)
+    const strip = (l: string) => l.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ - /, '')
+
+    const rows: Array<{ kind: 'head' | 'tail'; text: string; key: string; count: number; cont: number; level: string }> = []
+    for (const line of all) {
+      if (noise(line)) continue
+      if (!isHead(line)) {                       // 不以时间戳开头的都是上一条的续行（HTML、堆栈）
+        const last = rows[rows.length - 1]
+        if (last && last.kind === 'head') last.cont += 1
+        else rows.push({ kind: 'tail', text: line.slice(0, 160), key: line, count: 1, cont: 0, level: 'lv-dim' })
+        continue
+      }
+      const key = strip(line)
+      const last = rows[rows.length - 1]
+      if (last && last.kind === 'head' && last.key === key) { last.count += 1; continue }
+      rows.push({ kind: 'head', text: line, key, count: 1, cont: 0, level: logLevel(line) })
+    }
+    const out = rows.slice(-logLimit)
+    // 窗口最前面剩下的续行属于被切掉的上一行日志，直接丢掉，别让它孤零零挂在顶上
+    while (out.length && out[0].kind === 'tail') out.shift()
+    return out
+  }, [snap?.log, logLimit, rawLog])
   const scrollLogToBottom = () => {
     const el = logBox.current
     if (el) el.scrollTop = el.scrollHeight
@@ -415,9 +429,11 @@ export default function Bot() {
             setStuck(el.scrollHeight - el.scrollTop - el.clientHeight < 24)
           }}>
           {logLines.length
-            ? logLines.map((line, i) => (
-                <div key={i} className={`log-line ${logLevel(line)}`}>
-                  {line.length > 600 ? `${line.slice(0, 600)} …（这一行 ${line.length} 字符，已截断）` : line}
+            ? logLines.map((row, i) => (
+                <div key={i} className={`log-line ${row.level}`}>
+                  {row.text.length > 600 ? `${row.text.slice(0, 600)} …（这一行 ${row.text.length} 字符，已截断）` : row.text}
+                  {row.count > 1 && <span className="log-count">×{row.count}</span>}
+                  {row.cont > 0 && <span className="log-count">+{row.cont} 行响应内容</span>}
                 </div>
               ))
             : <div className="log-line mute">（暂无日志）</div>}
