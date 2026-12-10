@@ -42,6 +42,40 @@ OKX 请求先过一个本地网关做限流和重试。
 - **网关挡住并发高峰**：启动时几十个币要同时抓 K 线和 1h 辅助周期，网关把上游并发压到 4、失败重试 5 次、
   公共行情短缓存，实测把启动瞬间的拉取失败从十几次降到 0。
 - **数据只增量补**：按缺口抓取、合并去重，绝不覆盖已有 K 线；中间断档也会被发现并补上。
+- **实时链路有独立哨兵**：`qlab-ws` 用 WebSocket 订阅，收盘后 0.4 到 1.3 秒拿到已确认 K 线；
+  freqtrade 自己那条取数路径是 1 到 6 秒。两条并行，任一条卡住都不影响另一条。
+- **成交流水独立于日志**：`qlab-notify` 每秒读一次成交，开平仓各写一条事件，网页与微信推送共用这份流水，
+  不受日志轮转和轮询影响。
+
+## 交易链路
+
+从 K 线到持仓的一条主线，按发生顺序分七段；每段只有一个负责人，段与段之间只通过下面写明的接口衔接。
+
+1. **行情**：`qlab-ws`（`ws_sentinel.py`）订阅 OKX 的 `candle5m` / `candle1H`，K 线一确认就落 `runtime/ws_data/`，同时写 `runtime/ws_state.json` 记延迟、缺口、服务端时间；断线重连后按 `last_ts` 用 REST 补洞。历史数据由网页的补数据任务调 `datasets.py` 增量抓、去重、原子合并成 Feather，`1h` / `1d` 由 5m 重采样。
+2. **取数与指标**：机器人进程里的 freqtrade 经本地网关（`127.0.0.1:8123`）取 5m 与 1h 数据；策略在 `populate_indicators_1h` 用 1h 数据算头肩形态与颈线上沿、下沿，在 `populate_entry_trend` 算 5m EMA200 与入场条件。
+3. **出信号**：每根 5m 收盘，freqtrade worker 调一次策略，`enter_long` / `enter_short` 由策略源码决定，freqtrade 自己不判断。
+4. **下单**：信号成立的那一根，freqtrade 交易所层按市价单发给本地网关，网关限流、重试、公共行情走 3 秒缓存，再转发 OKX（模拟盘带 `x-simulated-trading`）。仓量、杠杆、最多持仓由 `ft_live` 写进 `runtime/bot_config.json` 后交给 freqtrade。
+5. **持仓管理**：止损、时间止盈、移动止盈、出场信号全部由 freqtrade 执行引擎按策略属性处理，`ft_live` 不插手价格与风控。
+6. **成交回流**：`ft_live` 从 freqtrade REST（`127.0.0.1:8099`）读 `/status` 和 `/trades`，成交落 `runtime/bot_trades.sqlite`；`qlab-notify` 每秒轮询一次，把新开仓、平仓写进 `runtime/bot_events.jsonl` 和 `runtime/push_queue.jsonl`。
+7. **展示与通知**：网页通过 `/api/bot`、`/api/bot/events`、`/ws` 读上面这些数据，只做展示；微信推送由定时任务读 `push_queue.jsonl` 发出去。
+
+控制面在交易链之外：`qlab.api` 负责鉴权和启停入口，真正拉起机器人是 `ft_live` 用 `systemd-run --unit=qlab-bot` 起一个脱离网页 cgroup 的单元；`supervise.sh` 每 2 分钟核对网关、网页、哨兵、推送、代理、隧道是否在跑，并按 `runtime/bot_desired.json` 恢复机器人，用户点过停止的不会被拉起。
+
+## 模块职责
+
+| 模块 | 负责 | 不负责 |
+|---|---|---|
+| `qlab/api.py` | 鉴权、策略读写、回测任务队列、机器人启停入口、补数据任务、币池筛选、日志与 WebSocket | 不算指标、不下单、不直接连交易所 |
+| `qlab/ft_live.py` | 组装 config、起停 freqtrade 子进程、REST 读数、成交落盘、进程接管 | 不决定买卖点、不改风控参数 |
+| `qlab/ft_backend.py` | 回测编排：分批、暂停取消、结果解析、指标与基准对比 | 不参与实盘 |
+| 策略文件 | 1h 形态与颈线、5m 均线过滤、入场与出场条件、止损止盈属性 | 不管下单方式、不管仓位分配 |
+| `qlab/okx_gateway.py` | 传输层：并发上限、重试、公共行情缓存、证书兜底、健康检查 | 不做业务判断 |
+| `qlab/ws_sentinel.py` | 实时 K 线订阅、缺口检测与补齐、延迟统计 | 不下单、不维护历史库 |
+| `qlab/datasets.py` | 历史 K 线增量抓取、去重合并、派生周期重建 | 不接触交易 |
+| `qlab/notify.py` | 每秒读成交、写事件流水与推送队列 | 不改交易状态 |
+| `qlab/runtime_config.py` | 网页可改的运行配置、密钥打码回显、落盘 | 不校验业务参数合法性 |
+| web | 页面展示与操作入口 | 不做任何计算与决策 |
+| `supervise.sh` + systemd | 进程守护与故障恢复 | 不碰策略与参数 |
 
 ## 主要能力
 
@@ -64,10 +98,14 @@ backend/qlab/
   api.py            FastAPI 路由（认证/策略/回测/机器人/数据/筛池/日志）
   ft_backend.py     回测编排：freqtrade backtesting、分批合并、暂停取消、结果解析
   ft_live.py        机器人编排：freqtrade trade 子进程、REST 读数、流水落盘、进程接管
+  ft_runner.py      freqtrade 启动包装：命令行透传，只压掉白名单外的杠杆档位噪音
   okx_gateway.py    本地网关：并发限流 / 重试 / 证书兜底 / 行情缓存
+  ws_sentinel.py    实时哨兵：WS 订阅 5m/1H、缺口检测与补齐、延迟统计
   datasets.py       本地 K 线：扫描、缺口计算、并发抓取、增量合并、派生周期重建
+  notify.py         成交轮询：事件流水与推送队列
+  runtime_config.py 网页可改的运行配置、密钥打码回显、落盘
   data.py live.py   行情读取与实时 K 线
-  auth.py config.py runtime_config.py logs.py storage.py models.py
+  auth.py config.py logs.py
 web/               Vite + React + TypeScript + Recharts
 private_strategies/ 私有策略
 runtime/           用户库、机器人配置、交易流水、回测历史
