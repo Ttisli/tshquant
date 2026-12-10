@@ -46,6 +46,7 @@ export default function Workbench() {
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [groupDay, setGroupDay] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
+  const [showPairs, setShowPairs] = useState(false)
   const pickNow = useRef('')
 
   useEffect(() => {
@@ -179,7 +180,7 @@ export default function Workbench() {
     if (adopted.wallet) setWallet(Number(adopted.wallet))
     if (adopted.stake || adopted.margin_per_trade) setStake(Number(adopted.stake ?? adopted.margin_per_trade))
     if (adopted.max_open) setMaxOpen(Number(adopted.max_open))
-    if (Array.isArray(adopted.pairs) && adopted.pairs.length) setSelected(adopted.pairs)
+    // 币种跟着用户自己的选择走：同步任务只对齐策略与参数，不抢币种
     const all = [
       ...privateList.map((x) => ({ ...x, scope: 'private' as const })),
       ...mineList.map((x) => ({ ...x, scope: 'mine' as const })),
@@ -451,7 +452,11 @@ export default function Workbench() {
           </span>
         </span>
         <span className="jq-sep" />
-        <span className="stat-line">币种 <b>{selected.length}</b> 个</span>
+        <span className="stat-line">
+          <button className={`linkbtn ${showPairs ? 'on' : ''}`} onClick={() => setShowPairs(!showPairs)}>
+            选择币种 {selected.length}/{pairs.length}
+          </button>
+        </span>
         <div className="jq-actions">
           <button className="jqbtn primary" onClick={run}
             disabled={running || !selected.length || start >= end || stakeTooBig}
@@ -467,6 +472,26 @@ export default function Workbench() {
           <button className="jqbtn" onClick={saveCode} disabled={!dirty || running}>保存代码</button>
         </div>
       </div>
+
+      {showPairs && (
+        <div className="pair-panel">
+          <div className="pair-panel-bar">
+            <button className="jqbtn small" onClick={() => setSelected(pairs)}>全选</button>
+            <button className="jqbtn small" onClick={() => setSelected([])}>全不选</button>
+            <button className="jqbtn small" onClick={() => setSelected(pairs.filter((p) => p.includes('BTC') || p.includes('ETH') || p.includes('SOL')))}>只选主流</button>
+            <span className="jq-hint">已选 {selected.length} / {pairs.length}，回测用的就是这些</span>
+          </div>
+          <div className="pairgrid">
+            {pairs.map((p) => (
+              <label key={p} className="pairitem">
+                <input type="checkbox" checked={selected.includes(p)}
+                       onChange={(e) => setSelected(e.target.checked ? [...selected, p] : selected.filter((x) => x !== p))} />
+                {p.replace(':USDT', '')}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
 
       {msg && <div className="toast">{msg}</div>}
       {job?.status === 'error' && <div className="error">{job.error}</div>}
@@ -501,18 +526,7 @@ export default function Workbench() {
               <textarea className="code jq-code" spellCheck={false} value={code}
                         onChange={(e) => { setCode(e.target.value); setDirty(true) }} />
               <div className="jq-params">
-                <span className="jq-hint">回测参数在最上面那行改，这里只挑币种</span>
-                <button className="jqbtn" onClick={() => setSelected(pairs)}>全选币种</button>
-                <button className="jqbtn" onClick={() => setSelected([])}>清空</button>
-              </div>
-              <div className="pairgrid">
-                {pairs.map((p) => (
-                  <label key={p} className="pairitem">
-                    <input type="checkbox" checked={selected.includes(p)}
-                           onChange={(e) => setSelected(e.target.checked ? [...selected, p] : selected.filter((x) => x !== p))} />
-                    {p.replace(':USDT', '')}
-                  </label>
-                ))}
+                <span className="jq-hint">参数和币种在最上面那行改，这里只写代码</span>
               </div>
             </>
           )}

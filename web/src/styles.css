@@ -601,3 +601,10 @@ button.backtest-pill:hover { background: #ffeacf; }
 .ds-wrap { max-height: 520px; overflow: auto; }
 .ds-table thead th { position: sticky; top: 0; z-index: 1; }
 @media (max-width: 760px) { .ds-wrap { max-height: 60vh; } }
+
+/* 回测工作台：顶部币种选择面板 */
+.pair-panel { margin: 0 0 10px; padding: 10px 12px; background: #fff;
+  border: 1px solid #e4e7ec; border-radius: 4px; }
+.pair-panel-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.pair-panel .pairgrid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); max-height: 220px; }
+.linkbtn.on { color: #1557b0; text-decoration: underline; }
