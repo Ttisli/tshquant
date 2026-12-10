@@ -25,7 +25,7 @@ HEART = RUNTIME / "notify_heartbeat"
 API = os.environ.get("QLAB_FT_API", "http://127.0.0.1:8099")
 USER = os.environ.get("QLAB_FT_USER", "qlab")
 PASSWORD = os.environ.get("QLAB_FT_PASSWORD", "qlab-bot-local")
-POLL = float(os.environ.get("QLAB_NOTIFY_POLL", "1"))
+POLL = float(os.environ.get("QLAB_NOTIFY_POLL", "2"))
 
 log = logging.getLogger("qlab.notify")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -120,13 +120,17 @@ class Notifier:
 
     def run(self) -> None:
         log.info("成交推送守护启动，轮询间隔 %.1f 秒", POLL)
+        fails = 0
         while True:
             try:
                 self.poll()
                 HEART.write_text(str(int(time.time())))
+                fails = 0
             except Exception as exc:                     # noqa: BLE001 - 机器人没起来不该退出
+                fails = min(fails + 1, 5)
                 log.warning("轮询失败：%s", exc)
-            time.sleep(POLL)
+            # 连续失败就退避：机器人没起来或接口卡住时，别每秒去敲一遍把连接池压死
+            time.sleep(min(POLL * (2 ** fails), 30) if fails else POLL)
 
 
 if __name__ == "__main__":

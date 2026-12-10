@@ -52,9 +52,24 @@ def _client(verify: bool) -> httpx.Client:
             client = httpx.Client(timeout=12, proxy=PROXY or None, verify=verify, trust_env=False,
                                   follow_redirects=True,
                                   limits=httpx.Limits(max_connections=32, max_keepalive_connections=32,
-                                                      keepalive_expiry=90))
+                                                      keepalive_expiry=20))
             _CLIENTS[verify] = client
         return client
+
+
+def _reset_clients() -> None:
+    """把连接池整批丢掉。
+
+    经代理上网时，隧道被换节点或半路失效，复用的旧连接会回 401 / 407 这种假鉴权失败。
+    这时重建连接池，下一个请求换条干净隧道；真实鉴权错误也会因此多试一次，不影响判断。
+    """
+    with _CLIENT_LOCK:
+        for client in _CLIENTS.values():
+            try:
+                client.close()
+            except Exception:
+                pass
+        _CLIENTS.clear()
 
 
 def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[int, bytes, str]:
@@ -89,7 +104,14 @@ def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[
                     with CACHE_LOCK:
                         CACHE[key] = (time.time(), resp.status_code, payload)
                 return resp.status_code, payload, resp.headers.get("content-type", "application/json")
-            last_error = f"http {resp.status_code}"
+            if resp.status_code in (401, 407):
+                _reset_clients()                     # 多半是隧道中毒，换一条连接重试
+                last_error = f"http {resp.status_code}"
+            elif 400 <= resp.status_code < 500 and resp.status_code not in (408, 429):
+                # 请求本身的问题（签名、参数、无此合约），重试不会变，直接交回去
+                return resp.status_code, payload, resp.headers.get("content-type", "application/json")
+            else:
+                last_error = f"http {resp.status_code}"
         except Exception as exc:                      # noqa: BLE001
             last_error = f"{type(exc).__name__}: {exc}"
         finally:

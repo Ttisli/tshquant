@@ -35,7 +35,7 @@ fi
 # 3) 机器人：只有期望状态是 running 且进程不存在时才拉起
 if [ -f runtime/bot_desired.json ]; then
   state=$(/usr/bin/python3 -c "import json;print(json.load(open('runtime/bot_desired.json')).get('state',''))" 2>/dev/null)
-  if [ "$state" = "running" ] && ! pgrep -f "freqtrade trade --config $PWD/runtime/bot_config.json" > /dev/null 2>&1; then
+  if [ "$state" = "running" ] && ! pgrep -f "qlab.ft_runner trade --config $PWD/runtime/bot_config.json" > /dev/null 2>&1; then
     /usr/bin/python3 - <<'PY' >> /root/quant/qlab_supervise.log 2>&1
 import json, sys
 sys.path.insert(0, "/root/quant/qlab/backend")
