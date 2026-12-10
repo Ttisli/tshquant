@@ -26,6 +26,8 @@ PORT = int(os.environ.get("QLAB_OKX_GATEWAY_PORT", "8123"))
 MAX_CONCURRENCY = int(os.environ.get("QLAB_OKX_GATEWAY_CONCURRENCY", "4"))
 CACHE_TTL = float(os.environ.get("QLAB_OKX_GATEWAY_TTL", "3"))
 RETRIES = int(os.environ.get("QLAB_OKX_GATEWAY_RETRIES", "5"))
+# 排队等槽位的最长秒数：K 线收盘时 freqtrade 会一次打 36 个请求，等太短会直接 503
+WAIT = float(os.environ.get("QLAB_OKX_GATEWAY_WAIT", "10"))
 
 log = logging.getLogger("qlab.okxgw")
 SEM = threading.BoundedSemaphore(MAX_CONCURRENCY)
@@ -85,7 +87,8 @@ def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[
     for attempt in range(RETRIES):
         verify = attempt < RETRIES - 2        # 最后两次退到不校验证书（代理会错签）
         # 排队太久就直接放弃，别让请求堆在上游超时里把线程池吃干
-        if not SEM.acquire(timeout=4):
+        if not SEM.acquire(timeout=WAIT):
+            log.warning("排队超时 %s %s（并发 %s 已满 %.0fs）", method, path, MAX_CONCURRENCY, WAIT)
             return 503, json.dumps({"code": "50000", "msg": "gateway: busy", "data": []}).encode(), \
                 "application/json"
         try:
