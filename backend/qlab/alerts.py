@@ -32,6 +32,11 @@ ALERT_TO = os.environ.get("QLAB_ALERT_TO", "刘立伟")
 # 用「量化投资信息机器人」这个应用机器人发，消息显示成独立机器人而不是我
 BOT_CODE = os.environ.get("QLAB_ALERT_ROBOT_CODE", "dinglhpmtzc8i8ocwc3n")
 ALERT_USER_ID = os.environ.get("QLAB_ALERT_USER_ID", "275163176921191116")
+# 实时面板：一张钉钉 AI 卡片，原地刷新，不刷屏
+CARD_GROUP = os.environ.get("QLAB_ALERT_CARD_GROUP", "cidnZKhl3E7xsygsHnAhfKZZQ==")
+CARD_SURFACE = "qlab-live"
+CARD_FILE = Path(__file__).resolve().parent / "templates" / "live_card.json"
+TEXT_DIGEST = os.environ.get("QLAB_ALERT_TEXT_DIGEST", "0") == "1"   # 需要时再开文字摘要
 DIGEST_MIN = int(os.environ.get("QLAB_ALERT_DIGEST_MIN", "5"))      # 0 = 关闭定时摘要
 ZERO_HOURS = float(os.environ.get("QLAB_ALERT_ZERO_HOURS", "24"))
 # 主循环走得快一点，才能逮到「收盘后 45 秒」那个窗口；体检本身按 60 秒做
@@ -174,6 +179,45 @@ def digest_text(s: dict) -> str:
     return "\n".join(lines)
 
 
+def _card_create() -> str:
+    """发一张新的实时面板卡，返回 bizId。"""
+    try:
+        msgs = json.loads(CARD_FILE.read_text())
+        content = json.dumps([json.dumps(m, ensure_ascii=False) for m in msgs], ensure_ascii=False)
+        proc = subprocess.run(
+            [DWS, "chat", "message", "send-a2ui-card", "--conversation-id", CARD_GROUP,
+             "--content", content, "--summary", "QuantLab 实时信号面板", "--yes", "--format", "json"],
+            capture_output=True, text=True, timeout=90)
+        out = (proc.stdout or "").strip()
+        data = json.loads(out) if out.startswith("{") else {}
+        biz = ((data.get("result") or {}).get("bizId")) if data else None
+        if biz:
+            log.info("实时面板已创建 bizId=%s", biz)
+            return str(biz)
+        log.warning("建卡失败：%s", out[:200].replace("\n", " "))
+    except Exception as exc:                      # noqa: BLE001
+        log.warning("建卡异常：%s", exc)
+    return ""
+
+
+def _card_update(biz: str, data: dict) -> bool:
+    msg = {"version": "v1.0", "updateDataModel": {"surfaceId": CARD_SURFACE, "path": "/", "value": data}}
+    content = json.dumps([json.dumps(msg, ensure_ascii=False)], ensure_ascii=False)
+    return _run_dws([DWS, "chat", "message", "update-a2ui-card", "--biz-id", biz,
+                     "--content", content, "--flow-status", "PROCESSING", "--yes", "--format", "json"])
+
+
+def card_upsert(st: dict, data: dict) -> None:
+    biz = str(st.get("card_biz_id") or "")
+    if biz and _card_update(biz, data):
+        return
+    biz = _card_create()
+    if not biz:
+        return
+    st["card_biz_id"] = biz
+    _card_update(biz, data)
+
+
 def _bot_unit_active() -> bool:
     try:
         out = subprocess.run(["systemctl", "show", "qlab-bot", "-p", "ActiveState", "--value"],
@@ -258,10 +302,28 @@ def _digest_round(st: dict) -> None:
     if snap["fired"]:
         st["last_signal"] = snap["ts"]
     st["last_signal"] = st.get("last_signal") or snap["ts"]
-    ok = push(digest_text(snap))
-    # 推失败也把这个 slot 记掉：宁可少一条，也别每 15 秒重试一次刷日志
+
+    # 实时面板：同一张卡片原地刷新，不制造未读
+    ts = datetime.fromtimestamp(snap["ts"]).strftime("%H:%M")
+    pos = _open_count()
+    body = (f"**{ts} · {snap['pairs']} 个币 · 5m**\n\n"
+            f"形态 顶 {snap['bear']} / 底 {snap['bull']}　有效 {snap['valid']}\n\n"
+            f"已破上颈线 {snap['under_up']}　EMA200 下方 {snap['ema_down']}\n\n")
+    if snap["fired"]:
+        body += f"**触发：{'、'.join(snap['fired'])}**\n\n"
+    else:
+        body += "触发 无\n\n"
+    if snap["cross_dn"] or snap["cross_up"]:
+        body += f"本根穿越 下破 {snap['cross_dn']} / 上破 {snap['cross_up']}\n\n"
+    if pos is not None:
+        body += f"持仓 {pos} 笔"
+    card_upsert(st, {"title": "QuantLab · 实时信号", "body": body,
+                     "foot": f"最后更新 {ts} · 每 5 分钟原地刷新"})
+
+    if TEXT_DIGEST:
+        push(digest_text(snap))
     st["last_digest_slot"] = slot
-    log.info("摘要 slot=%s 触发=%s 推送=%s", slot, snap["fired"], ok)
+    log.info("面板刷新 slot=%s 触发=%s", slot, snap["fired"])
 
 
 def run() -> None:

@@ -1,0 +1,33 @@
+[
+  {
+    "version": "v1.0",
+    "createSurface": {
+      "surfaceId": "qlab-live",
+      "catalogId": "https://dingtalk.com/card/a2ui/catalogs/public/catalog.json"
+    }
+  },
+  {
+    "version": "v1.0",
+    "updateDataModel": {
+      "surfaceId": "qlab-live",
+      "path": "/",
+      "value": {
+        "title": "QuantLab · 实时信号",
+        "body": "**启动中**\n等第一根 5m 收盘",
+        "foot": "每 5 分钟原地刷新"
+      }
+    }
+  },
+  {
+    "version": "v1.0",
+    "updateComponents": {
+      "surfaceId": "qlab-live",
+      "components": [
+        { "id": "root", "component": "Column", "children": ["t", "m", "f"], "gap": 8 },
+        { "id": "t", "component": "Text", "text": { "path": "/title" }, "bold": true },
+        { "id": "m", "component": "Markdown", "content": { "path": "/body" } },
+        { "id": "f", "component": "Text", "text": { "path": "/foot" } }
+      ]
+    }
+  }
+]

@@ -73,12 +73,16 @@ OKX 请求先过一个本地网关做限流和重试。
 | `ws_stale` | `ws_state.json` 超过 180 秒没更新或 `connected=false` | 30 分钟 |
 | `rest_down` | freqtrade REST 不可达 | 20 分钟 |
 | `zero_signal` | 距上次触发超过 24 小时 | 12 小时 |
-| 摘要 | 每 5 分钟，5m 收盘后 45 秒 | 固定节奏 |
+| 实时面板 | 每 5 分钟刷新一张钉钉 AI 卡片（原地更新，不产生未读） | 固定节奏 |
 
 推送用「量化投资信息机器人」这个应用机器人（`robotCode` + 用户 userId），消息显示成独立机器人，
 机器人不可用时退回以本人身份私聊；都走本机已登录的 `dws` CLI，不额外保存 token；对象由 `QLAB_ALERT_TO`
 指定，摘要间隔由 `QLAB_ALERT_DIGEST_MIN` 指定（0 关闭），连续零信号的阈值是
-`QLAB_ALERT_ZERO_HOURS`。状态落在 `runtime/alert_state.json`，重启不会重复轰炸。
+`QLAB_ALERT_ZERO_HOURS`。
+
+实时面板是一张 A2UI 卡片（`qlab/templates/live_card.json`），发到 `QLAB_ALERT_CARD_GROUP`
+指定的群，之后每 5 分钟用 `update-a2ui-card` 原地改数据，`bizId` 存在 `alert_state.json`，
+重启后接着刷同一张；卡片失效会自动重建一张。状态落在 `runtime/alert_state.json`，重启不会重复轰炸。
 
 ## 模块职责
 
