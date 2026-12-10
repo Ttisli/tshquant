@@ -386,54 +386,101 @@ def _last_signal_text(st: dict) -> str:
     return datetime.fromtimestamp(ts).strftime("%m-%d %H:%M")
 
 
-def _pattern_detail() -> list[str]:
-    """只列有形态的币，最多 4 个，写清它卡在哪一条。"""
-    out = []
+def _fmt_price(v: float) -> str:
+    if v >= 1000:
+        return f"{v:,.2f}"
+    if v >= 1:
+        return f"{v:.4f}".rstrip("0").rstrip(".")
+    if v >= 0.01:
+        return f"{v:.5f}".rstrip("0").rstrip(".")
+    return f"{v:.8f}".rstrip("0").rstrip(".")
+
+
+def _pattern_rows() -> list[dict]:
+    """每个有形态的币：算清离触发还差多少（价格与百分比都给出）。"""
+    rows: list[dict] = []
     for pair in _pairs():
         try:
             d = _rest(f"/api/v1/pair_candles?pair={pair}&timeframe=5m&limit=400")
         except Exception:
             continue
         cols = d.get("columns") or []
-        rows = d.get("data") or []
-        if not rows:
+        data = d.get("data") or []
+        if not data:
             continue
         idx = {c: i for i, c in enumerate(cols)}
-        cur, prev = rows[-1], rows[-2]
+        cur, prev = data[-1], data[-2]
 
         def g(r, n):
             v = r[idx[n]] if n in idx and idx[n] < len(r) else None
             return float(v) if v not in (None, "") else None
 
         bear, bull, valid = g(cur, "bearish_hs_1h"), g(cur, "bullish_hs_1h"), g(cur, "pattern_valid")
-        if not (bear or bull):
+        if not (bear or bull) or not valid:
             continue
         close, ema = g(cur, "close"), g(cur, "ema200")
         up, lo = g(cur, "neckline_upper_1h"), g(cur, "neckline_lower_1h")
-        name = pair.split("/")[0]
-        tag = "顶" if bear else "底"
-        bits = [f"**{name}** {tag}"]
-        if up and close:
-            bits.append(f"上 {(close / up - 1) * 100:+.2f}%")
-        if lo and close:
-            bits.append(f"下 {(close / lo - 1) * 100:+.2f}%")
-        if ema and close:
-            bits.append("EMA上方" if close > ema else "EMA下方")
-        if bear:
-            pcl, pup = g(prev, "close"), g(prev, "neckline_upper_1h")
-            crossed = bool(pup and pcl and up and pcl > pup and close <= up)
-            bits.append("穿越✓" if crossed else "等穿越")
-            if lo and close and close <= lo:
-                bits.append("已破下沿")
+        if not close or not ema or not up or not lo:
+            continue
+        p_close, p_up, p_lo = g(prev, "close"), g(prev, "neckline_upper_1h"), g(prev, "neckline_lower_1h")
+        side = "short" if bear else "long"
+
+        if side == "short":
+            # 空头：要跌破上沿（穿越）+ 收盘在均线下方 + 不能破下沿
+            ema_gap = close - ema                 # >0 表示还需要往下走这么多
+            ema_pct = ema_gap / close * 100
+            if close >= up:
+                cross_gap, need_side = close - up, "跌破上沿"
+            else:
+                cross_gap, need_side = up - close, "先回到上沿上方再跌破"
+            room = close - lo                     # 距下沿还有多少缓冲
+            scored = max(0.0, ema_pct) + cross_gap / close * 100
         else:
-            pcl, plo = g(prev, "close"), g(prev, "neckline_lower_1h")
-            crossed = bool(plo and pcl and lo and pcl < plo and close >= lo)
-            bits.append("穿越✓" if crossed else "等穿越")
-            if up and close and close >= up:
-                bits.append("已破上沿")
-        bits.append("有效" if valid else "无效")
-        out.append(" · ".join(bits))
-    return out[:4]
+            ema_gap = ema - close                 # >0 表示还需要往上走
+            ema_pct = ema_gap / close * 100
+            if close <= lo:
+                cross_gap, need_side = lo - close, "上破下沿"
+            else:
+                cross_gap, need_side = close - lo, "先回到下沿下方再上破"
+            room = up - close
+            scored = max(0.0, ema_pct) + cross_gap / close * 100
+
+        rows.append({
+            "pair": pair.split("/")[0], "side": side, "close": close,
+            "ema_gap": ema_gap, "ema_pct": ema_pct,
+            "cross_gap": cross_gap, "need": need_side, "room": room,
+            "up": up, "lo": lo, "score": scored,
+        })
+    rows.sort(key=lambda r: r["score"])
+    return rows
+
+
+def _pattern_detail(limit: int = 3) -> list[str]:
+    """最近的三条：写清差多少价格、差多少百分比、卡在哪一步。"""
+    rows = _pattern_rows()
+    out = []
+    for r in rows[:limit]:
+        tag = "空" if r["side"] == "short" else "多"
+        already_ok = r["ema_gap"] <= 0 if r["side"] == "short" else r["ema_gap"] <= 0
+        if r["side"] == "short":
+            ema_txt = (f"需再跌 {_fmt_price(r['ema_gap'])}（{r['ema_pct']:.2f}%）到均线下方"
+                       if not already_ok else
+                       f"已在均线下方 {_fmt_price(-r['ema_gap'])}（{-r['ema_pct']:.2f}%）")
+        else:
+            ema_txt = (f"需再涨 {_fmt_price(r['ema_gap'])}（{r['ema_pct']:.2f}%）到均线上方"
+                       if not already_ok else
+                       f"已在均线上方 {_fmt_price(-r['ema_gap'])}（{-r['ema_pct']:.2f}%）")
+        head = f"**{r['pair']}** {tag} 收 {_fmt_price(r['close'])} · {ema_txt}"
+        detail = (f"　{r['need']} {_fmt_price(r['cross_gap'])}"
+                  f"（{r['cross_gap'] / r['close'] * 100:.2f}%），"
+                  f"距对侧颈线还有 {_fmt_price(abs(r['room']))}（{abs(r['room']) / r['close'] * 100:.2f}%）")
+        out.append(head + "\n" + detail)
+    if len(rows) > limit:
+        rest = rows[limit:]
+        nearest = rest[0]
+        out.append(f"_另有 {len(rest)} 个形态，最近的是 {nearest['pair']}，"
+                   f"还差 {nearest['score']:.2f}%_")
+    return out
 
 
 def _health_round(st: dict) -> None:
@@ -479,8 +526,13 @@ def _digest_round(st: dict) -> None:
         lines.append(f"本根穿越 下破 {snap['cross_dn']} / 上破 {snap['cross_up']}")
     detail = _pattern_detail()
     if detail:
-        lines.append("")
-        lines.append("**形态明细**")
+        rows = _pattern_rows()
+        if rows:
+            near = rows[0]
+            lines.append("")
+            lines.append(f"**离触发最近：{near['pair']}（{'空' if near['side']=='short' else '多'}）"
+                         f" 还差 {near['score']:.2f}%**")
+        lines.append("**形态明细（差多少到触发）**")
         lines.extend(detail)
     else:
         lines.append("")
