@@ -76,7 +76,9 @@ def _ccxt_conf() -> dict:
 
 
 def _write_config(path: Path, *, pairs: list[str], stake: float, wallet: float,
-                  max_open: int, trading_mode: str = "futures") -> None:
+                  max_open: int, trading_mode: str = "futures",
+                  risk: dict | None = None) -> None:
+    """risk：与实盘同一份风控参数（止损、移动止盈），带了就写进回测配置。"""
     cfg = {
         "max_open_trades": max_open,
         "stake_currency": "USDT",
@@ -105,6 +107,17 @@ def _write_config(path: Path, *, pairs: list[str], stake: float, wallet: float,
         "pairlists": [{"method": "StaticPairList"}],
         "telegram": {"enabled": False, "token": "", "chat_id": ""},
         "api_server": {"enabled": False, "listen_ip_address": "127.0.0.1", "listen_port": 8089, "jwt_secret_key": "qlab-local-dev-jwt-secret-key-32chars", "ws_token": "qlab-local-dev-ws-token-32-chars-xx", "CORS_origins": [], "username": "", "password": ""},
+        **(  # 与实盘同一口径：网页/运行配置里的止损和移动止盈，回测也用这份
+            {}
+            if not risk else
+            {
+                "stoploss": -abs(float(risk.get("stoploss", 0.05))),
+                "trailing_stop": bool(risk.get("trailing", True)),
+                "trailing_stop_positive": abs(float(risk.get("trailing_gap", 0.03))),
+                "trailing_stop_positive_offset": abs(float(risk.get("trailing_start", 0.04))),
+                "trailing_only_offset_is_reached": True,
+            }
+        ),
         "bot_name": "qlab",
         "initial_state": "running",
         "internals": {"process_throttle_secs": 5},
@@ -152,7 +165,7 @@ def _range_ms(timerange: str) -> tuple[int, int]:
 
 def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                  stake: float, wallet: float, max_open: int, timeout: int = 900,
-                 control: BacktestControl | None = None) -> dict:
+                 control: BacktestControl | None = None, risk: dict | None = None) -> dict:
     strategy_dir = Path(strategy_dir)
     if not (strategy_dir / f"{strategy}.py").exists():
         raise FileNotFoundError(f"策略文件不存在：{strategy_dir / (strategy + '.py')}")
@@ -167,7 +180,8 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         cfg_path = tmp_path / "config.json"
-        _write_config(cfg_path, pairs=pairs, stake=stake, wallet=wallet, max_open=max_open)
+        _write_config(cfg_path, pairs=pairs, stake=stake, wallet=wallet, max_open=max_open,
+                      risk=risk)
         env = {**os.environ, "HTTPS_PROXY": os.environ.get("HTTPS_PROXY", "http://127.0.0.1:10808"),
                "HTTP_PROXY": os.environ.get("HTTP_PROXY", "http://127.0.0.1:10808")}
         cmd = [
@@ -273,12 +287,13 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
 
 def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                          stake: float, wallet: float, max_open: int, batch_size: int = 6,
-                         timeout: int = 900, control: BacktestControl | None = None) -> dict:
+                         timeout: int = 900, control: BacktestControl | None = None,
+                         risk: dict | None = None) -> dict:
     """分批跑同一策略，再把结果合并，避免一次性加载全部币导致内存打爆。"""
     if len(pairs) <= batch_size:
         return run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=pairs,
                             timerange=timerange, stake=stake, wallet=wallet,
-                            max_open=max_open, timeout=timeout, control=control)
+                            max_open=max_open, timeout=timeout, control=control, risk=risk)
 
     batches = [pairs[i:i + batch_size] for i in range(0, len(pairs), batch_size)]
     log = logging.getLogger("qlab.ft")
@@ -289,7 +304,8 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
             raise BacktestCanceled("已取消")
         results.append(run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=batch,
                                     timerange=timerange, stake=stake, wallet=wallet,
-                                    max_open=max_open, timeout=timeout, control=control))
+                                    max_open=max_open, timeout=timeout, control=control,
+                                    risk=risk))
     trades = [t for r in results for t in r["trades"]]
     merged_curve = _equity_from_trades(trades, wallet)
     by_pair: dict[str, dict] = {}

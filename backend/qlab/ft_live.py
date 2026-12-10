@@ -185,7 +185,14 @@ def inherited_keys() -> dict:
 
 
 def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool,
-                 keys: tuple[str, str, str], timeframe: str = "5m") -> Path:
+                 keys: tuple[str, str, str], timeframe: str = "5m",
+                 stoploss: float = 0.05, trailing: bool = True,
+                 trailing_start: float = 0.04, trailing_gap: float = 0.03) -> Path:
+    """把网页上的风控参数写进 freqtrade 配置。
+
+    freqtrade 里同名的配置项会盖掉策略属性，所以网页填的就是实际执行的：
+    止损百分比、移动止盈开关与两档阈值，以及「止损单挂到交易所」。
+    """
     key, secret, pwd = keys
     conf = {
         "max_open_trades": max_open,
@@ -228,9 +235,25 @@ def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool
             "username": API_USER,
             "password": API_PASSWORD,
         },
+        # ---- 风控：与网页一致，且止损单真正挂在交易所侧，进程挂了也保护 ----
+        "stoploss": -abs(stoploss),
+        "trailing_stop": bool(trailing),
+        "trailing_stop_positive": abs(trailing_gap),
+        "trailing_stop_positive_offset": abs(trailing_start),
+        "trailing_only_offset_is_reached": True,
+        "order_types": {
+            "entry": "market",
+            "exit": "market",
+            "stoploss": "market",
+            "stoploss_on_exchange": True,
+            # OKX 用 slTriggerPxType；last 与回测口径一致（回测按 K 线高低点触发）
+            "stoploss_price_type": "last",
+        },
+        "stoploss_on_exchange_interval": 60,
+        "stoploss_on_exchange_limit_ratio": 0.99,
         "bot_name": "qlab-bot",
         "initial_state": "running",
-        "force_entry_enable": False,
+        "force_entry_enable": FORCE_ENTRY[0],
         "internals": {"process_throttle_secs": 2},   # 2 秒一跳：收盘后尽快抓新 K 线（拉取仍按 5m 缓存门控）
     }
     RUNTIME.mkdir(parents=True, exist_ok=True)
@@ -239,6 +262,7 @@ def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool
 
 
 GATEWAY_OK = [False]
+FORCE_ENTRY = [False]      # 只在联调时打开，用来现场验证挂单/止损
 
 
 class BotManager:
@@ -390,6 +414,7 @@ class BotManager:
                 parts = cmd.split("\x00")
                 strat = parts[parts.index("--strategy") + 1] if "--strategy" in parts else ""
                 pairs, stake, max_open, dry = [], 150.0, 10, False
+                risk, force_on = {}, False
                 try:
                     conf = json.loads(CONFIG_PATH.read_text())
                     pairs = conf["exchange"]["pair_whitelist"]
@@ -398,10 +423,21 @@ class BotManager:
                     dry = bool(conf["dry_run"])
                 except Exception:
                     pass
+                try:
+                    # 接管时把实际生效的风控参数一并还原，页面显示的和进程里跑的是同一份
+                    conf = json.loads(CONFIG_PATH.read_text())
+                    risk = {"stoploss": abs(float(conf.get("stoploss", 0.05))),
+                            "trailing": bool(conf.get("trailing_stop", True)),
+                            "trailing_start": abs(float(conf.get("trailing_stop_positive_offset", 0.04))),
+                            "trailing_gap": abs(float(conf.get("trailing_stop_positive", 0.03)))}
+                    force_on = bool(conf.get("force_entry_enable", False))
+                except Exception:
+                    pass
                 self.pid = int(entry.name)
                 self.info = {"strategy": strat, "pairs": pairs, "stake": stake,
                              "max_open": max_open, "dry_run": dry, "adopted": True,
-                             "mode": "dry_run" if dry else "okx_demo"}
+                             "mode": "dry_run" if dry else "okx_demo",
+                             "risk": risk, "force_entry": force_on}
                 log.info("接管已在运行的机器人 pid=%s 策略=%s", self.pid, strat)
                 return
         except Exception:
@@ -409,7 +445,10 @@ class BotManager:
 
     # ---------- 生命周期 ----------
     def start(self, *, strategy: str, strategy_path: Path, pairs: list[str], stake: float,
-              max_open: int, dry_run: bool, keys: tuple[str, str, str]) -> dict:
+              max_open: int, dry_run: bool, keys: tuple[str, str, str],
+              stoploss: float = 0.05, trailing: bool = True,
+              trailing_start: float = 0.04, trailing_gap: float = 0.03,
+              force_entry: bool = False) -> dict:
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 raise RuntimeError("机器人已经在跑了，先停止")
@@ -422,8 +461,11 @@ class BotManager:
                 log.info("启动前剔除 %s 个交易所没有的合约：%s", len(dropped), ", ".join(dropped))
             if not GATEWAY_OK[0]:
                 log.warning("本地网关没起来，退回直连 OKX（并发高时可能报 ExchangeNotAvailable）")
+            FORCE_ENTRY[0] = bool(force_entry)
+            risk = {"stoploss": abs(stoploss), "trailing": bool(trailing),
+                    "trailing_start": abs(trailing_start), "trailing_gap": abs(trailing_gap)}
             cfg = write_config(pairs=pairs, stake=stake, max_open=max_open,
-                               dry_run=dry_run, keys=keys)
+                               dry_run=dry_run, keys=keys, **risk)
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             userdir = DATA_ROOT.parent.parent   # .../user_data
             # 走 qlab.ft_runner：命令行与 freqtrade 完全一致，只额外压掉杠杆档位的噪音日志
@@ -468,11 +510,13 @@ class BotManager:
                 STOP_FLAG.unlink()
             DESIRED.write_text(json.dumps({"state": "running", "strategy": strategy,
                                            "pairs": pairs, "stake": stake,
-                                           "max_open": max_open, "dry_run": dry_run},
+                                           "max_open": max_open, "dry_run": dry_run,
+                                           "risk": risk},
                                           ensure_ascii=False, indent=1))
             self.info = {"strategy": strategy, "strategy_path": str(strategy_path),
                          "pairs": pairs, "stake": stake, "max_open": max_open,
                          "dry_run": dry_run, "started": time.time(), "pid": self.pid,
+                         "risk": risk, "force_entry": FORCE_ENTRY[0],
                          "dropped": dropped,
                          "config": str(cfg), "mode": "dry_run" if dry_run else "okx_demo"}
             log.info("机器人启动 %s（%s，%s 个币，每笔 %sU）pid=%s", strategy,

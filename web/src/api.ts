@@ -263,6 +263,10 @@ export const botApi = {
     stake: number
     max_open: number
     dry_run: boolean
+    stoploss?: number
+    trailing?: boolean
+    trailing_start?: number
+    trailing_gap?: number
   }) => request<Record<string, any>>('/api/bot/start', { method: 'POST', body: JSON.stringify(body) }),
   stop: () => request<Record<string, any>>('/api/bot/stop', { method: 'POST' }),
   logPage: (page: number, size = 200) =>

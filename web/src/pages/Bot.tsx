@@ -32,6 +32,10 @@ export default function Bot() {
   const [stake, setStake] = useState(150)
   const [maxOpen, setMaxOpen] = useState(10)
   const [dryRun, setDryRun] = useState(false)
+  const [stoploss, setStoploss] = useState(5)          // 百分比，负号由后端补
+  const [trailing, setTrailing] = useState(true)
+  const [trailStart, setTrailStart] = useState(4)
+  const [trailGap, setTrailGap] = useState(3)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [screening, setScreening] = useState(false)
@@ -98,6 +102,13 @@ export default function Bot() {
     syncedKey.current = key
     if (info.strategy) setStrategy(info.strategy)
     if (typeof info.stake === 'number') setStake(info.stake)
+    const risk = (info as any).risk
+    if (risk) {
+      if (typeof risk.stoploss === 'number') setStoploss(Math.round(risk.stoploss * 1000) / 10)
+      if (typeof risk.trailing === 'boolean') setTrailing(risk.trailing)
+      if (typeof risk.trailing_start === 'number') setTrailStart(Math.round(risk.trailing_start * 1000) / 10)
+      if (typeof risk.trailing_gap === 'number') setTrailGap(Math.round(risk.trailing_gap * 1000) / 10)
+    }
     if (typeof info.max_open === 'number') setMaxOpen(info.max_open)
     if (typeof info.dry_run === 'boolean') setDryRun(info.dry_run)
     const live = snap?.whitelist ?? []
@@ -117,7 +128,9 @@ export default function Bot() {
     setBusy(true); setMsg(null)
     try {
       await botApi.start({ strategy, scope: chosen?.scope ?? 'private', pairs: picked,
-        stake, max_open: maxOpen, dry_run: dryRun })
+        stake, max_open: maxOpen, dry_run: dryRun,
+        stoploss: Math.abs(stoploss) / 100, trailing,
+        trailing_start: Math.abs(trailStart) / 100, trailing_gap: Math.abs(trailGap) / 100 })
       setMsg(`已启动 ${strategy}（${dryRun ? '本地试跑' : 'OKX 模拟盘实单'}），启动要约 1 分钟`)
       setSnap(await botApi.status())
     } catch (e) {
@@ -217,6 +230,13 @@ export default function Bot() {
             <div className="ov-stat"><span>成交笔数</span><b>{profit.closed_trades ?? 0}<small>笔</small></b></div>
             <div className="ov-stat"><span>胜率</span><b>{profit.winrate ?? 0}<small>%</small></b></div>
             <div className="ov-stat"><span>杠杆</span><b>5<small>倍</small></b></div>
+            <div className="ov-stat"><span>止损 · 交易所侧</span>
+              <b>{info.risk
+                ? `${Math.round((info.risk as any).stoploss * 1000) / 10}%`
+                : '-'}
+                <small>{info.risk
+                  ? ` 约价格 ${(Math.round((info.risk as any).stoploss * 1000) / 10 / 5).toFixed(1)}%`
+                  : ''}</small></b></div>
           </div>
         </div>
 
@@ -296,6 +316,23 @@ export default function Bot() {
             <input type="number" value={maxOpen} min={1} max={30} style={{ width: 70 }}
               onChange={(e) => setMaxOpen(Number(e.target.value))} disabled={running} />
             <span className="unit">笔</span>
+          </label>
+          <label title="按保证金算：5% 配 5 倍杠杆，等于价格反向 1% 就触发">
+            止损（保证金）
+            <input type="number" value={stoploss} min={0.5} step={0.5} style={{ width: 70 }}
+              onChange={(e) => setStoploss(Number(e.target.value))} disabled={running} />
+            <span className="unit">%</span>
+          </label>
+          <label className="risk-trail">
+            <input type="checkbox" checked={trailing} onChange={(e) => setTrailing(e.target.checked)}
+              disabled={running} />
+            移动止盈
+            <input type="number" value={trailStart} min={0.5} step={0.5} style={{ width: 58 }}
+              onChange={(e) => setTrailStart(Number(e.target.value))} disabled={running || !trailing} />
+            <span className="unit">%起</span>
+            <input type="number" value={trailGap} min={0.5} step={0.5} style={{ width: 58 }}
+              onChange={(e) => setTrailGap(Number(e.target.value))} disabled={running || !trailing} />
+            <span className="unit">%回撤</span>
           </label>
           <label>
             <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} disabled={running} />

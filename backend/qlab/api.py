@@ -345,6 +345,11 @@ class BacktestRequest(BaseModel):
     stake: float | None = None
     wallet: float | None = None
     max_open: int | None = None
+    # 风控：不传就取运行配置，保证回测与实盘是同一份止损/移动止盈
+    stoploss: float | None = None
+    trailing: bool | None = None
+    trailing_start: float | None = None
+    trailing_gap: float | None = None
 
 
 
@@ -703,6 +708,12 @@ class BotStartRequest(BaseModel):
     stake: float = 150.0
     max_open: int = 10
     dry_run: bool = False
+    # 风控：不传就落到运行配置里的值，网页上看到的和实际执行的始终是同一份
+    stoploss: float | None = None
+    trailing: bool | None = None
+    trailing_start: float | None = None
+    trailing_gap: float | None = None
+    force_entry: bool = False
 
 
 def _bot_strategy_dir(scope: str, user: str) -> Path:
@@ -766,10 +777,20 @@ def bot_start(req: BotStartRequest, user: str = Depends(current_user)) -> dict:
         raise HTTPException(status_code=400,
                             detail="OKX 密钥不完整，先在「设置」里填 key/secret/passphrase")
     try:
+        risk = {
+            "stoploss": req.stoploss if req.stoploss is not None else settings.stoploss,
+            "trailing": req.trailing if req.trailing is not None else True,
+            "trailing_start": (req.trailing_start if req.trailing_start is not None
+                               else settings.trailing_start),
+            "trailing_gap": (req.trailing_gap if req.trailing_gap is not None
+                             else settings.trailing_gap),
+        }
+        app.state.runtime.update(risk)      # 记住这次用的值，下次打开页面显示的就是它
         info = app.state.bot.start(strategy=req.strategy,
                                    strategy_path=_bot_strategy_dir(req.scope, user),
                                    pairs=pairs, stake=req.stake, max_open=req.max_open,
-                                   dry_run=req.dry_run, keys=keys)
+                                   dry_run=req.dry_run, keys=keys,
+                                   force_entry=req.force_entry, **risk)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except RuntimeError as exc:
@@ -1096,10 +1117,19 @@ def _freqtrade_backtest(req: BacktestRequest, user: str,
     timerange = f"{start.replace('-', '')}-{end.replace('-', '')}"
     log.info("freqtrade 回测 %s %s %s~%s（操作人 %s）", req.strategy, len(pairs), start, end, user)
     try:
+        risk = {
+            "stoploss": req.stoploss if req.stoploss is not None else settings.stoploss,
+            "trailing": req.trailing if req.trailing is not None else True,
+            "trailing_start": (req.trailing_start if req.trailing_start is not None
+                               else settings.trailing_start),
+            "trailing_gap": (req.trailing_gap if req.trailing_gap is not None
+                             else settings.trailing_gap),
+        }
         return ft_backend.run_backtest_batched(
             strategy=req.strategy,
             strategy_dir=strategy_dir,
             pairs=pairs,
+            risk=risk,
             timerange=timerange,
             stake=req.stake or req.margin_per_trade or settings.margin_per_trade,
             wallet=req.wallet or settings.equity_usdt,

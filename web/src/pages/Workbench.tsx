@@ -355,6 +355,7 @@ export default function Workbench() {
       const j = await api.createBacktestJob({
         engine: 'freqtrade', strategy: current, scope,
         pairs: selected, start, end, stake, wallet, max_open: maxOpen,
+        // 止损与移动止盈不传，后端取运行配置——和实盘跑的是同一份
       })
       const ref: JobRef = {
         id: j.job_id, strategy: current, scope, created: Date.now(),
