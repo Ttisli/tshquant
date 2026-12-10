@@ -61,6 +61,24 @@ OKX 请求先过一个本地网关做限流和重试。
 
 控制面在交易链之外：`qlab.api` 负责鉴权和启停入口，真正拉起机器人是 `ft_live` 用 `systemd-run --unit=qlab-bot` 起一个脱离网页 cgroup 的单元；`supervise.sh` 每 2 分钟核对网关、网页、哨兵、推送、代理、隧道是否在跑，并按 `runtime/bot_desired.json` 恢复机器人，用户点过停止的不会被拉起。
 
+## 告警
+
+`qlab-alert` 是独立服务，60 秒体检一次，出问题推钉钉；每 5 分钟把信号计算的结果推一条，
+不盯屏幕也知道这一刻有没有触发。
+
+| 类型 | 触发条件 | 静默期 |
+|---|---|---|
+| `bot_down` | 期望运行但 `qlab-bot` 单元不在 | 15 分钟 |
+| `gateway_blocked` | 5 分钟内网关被挡（401/403/上游失败）≥ 10 次 | 30 分钟 |
+| `ws_stale` | `ws_state.json` 超过 180 秒没更新或 `connected=false` | 30 分钟 |
+| `rest_down` | freqtrade REST 不可达 | 20 分钟 |
+| `zero_signal` | 距上次触发超过 24 小时 | 12 小时 |
+| 摘要 | 每 5 分钟，5m 收盘后 45 秒 | 固定节奏 |
+
+推送走本机已登录的 `dws` CLI（钉钉开放平台），不额外保存 token；对象由 `QLAB_ALERT_TO`
+指定，摘要间隔由 `QLAB_ALERT_DIGEST_MIN` 指定（0 关闭），连续零信号的阈值是
+`QLAB_ALERT_ZERO_HOURS`。状态落在 `runtime/alert_state.json`，重启不会重复轰炸。
+
 ## 模块职责
 
 | 模块 | 负责 | 不负责 |

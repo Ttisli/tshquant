@@ -23,6 +23,7 @@ if command -v systemctl > /dev/null 2>&1 && systemctl list-unit-files | grep -q 
   systemctl is-active --quiet qlab-web     || systemctl start qlab-web 2>/dev/null
   systemctl is-active --quiet qlab-ws      || systemctl start qlab-ws 2>/dev/null
   systemctl is-active --quiet qlab-notify  || systemctl start qlab-notify 2>/dev/null
+  systemctl is-active --quiet qlab-alert   || systemctl start qlab-alert 2>/dev/null
 else
   if ! curl -s -m 2 http://127.0.0.1:8123/healthz > /dev/null 2>&1; then
     setsid nohup /usr/bin/python3 -m qlab.okx_gateway >> /root/quant/qlab_gateway.log 2>&1 &

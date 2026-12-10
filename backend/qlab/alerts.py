@@ -1,0 +1,271 @@
+"""QuantLab 告警：把「机器人挂了 / 网关被拦 / 零信号」这类事推到钉钉。
+
+为什么不用网页：网页要有人开着才看得见。这里做成独立服务（qlab-alert），
+每 60 秒体检一次，问题出现就推一条；每 5 分钟把信号计算的结果也推一条，
+这样不用盯着屏幕也知道这一刻有没有触发。
+
+推送走本机已登录的 dws CLI（钉钉开放平台），不额外存任何 token。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+log = logging.getLogger("qlab.alert")
+
+RUNTIME = Path(__file__).resolve().parent.parent / "runtime"
+DESIRED = RUNTIME / "bot_desired.json"
+BOT_CONFIG = RUNTIME / "bot_config.json"
+WS_STATE = RUNTIME / "ws_state.json"
+STATE = RUNTIME / "alert_state.json"
+GATEWAY_LOG = Path("/root/quant/qlab_gateway.log")
+
+DWS = os.environ.get("QLAB_DWS_BIN", "dws")
+ALERT_TO = os.environ.get("QLAB_ALERT_TO", "刘立伟")
+DIGEST_MIN = int(os.environ.get("QLAB_ALERT_DIGEST_MIN", "5"))      # 0 = 关闭定时摘要
+ZERO_HOURS = float(os.environ.get("QLAB_ALERT_ZERO_HOURS", "24"))
+# 主循环走得快一点，才能逮到「收盘后 45 秒」那个窗口；体检本身按 60 秒做
+CHECK_SECS = int(os.environ.get("QLAB_ALERT_CHECK_SECS", "15"))
+
+REST = os.environ.get("QLAB_BOT_REST", "http://127.0.0.1:8099")
+REST_AUTH = os.environ.get("QLAB_BOT_AUTH", "qlab:qlab-bot-local")
+
+# 同一类告警的静默期（秒）：别刷屏，但也别一直沉默
+COOLDOWN = {
+    "bot_down": 15 * 60,
+    "gateway_blocked": 30 * 60,
+    "ws_stale": 30 * 60,
+    "rest_down": 20 * 60,
+    "zero_signal": 12 * 3600,
+    "signal": 0,
+}
+
+
+def _load(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return default
+
+
+def _state() -> dict:
+    return _load(STATE, {})
+
+
+def _save_state(st: dict) -> None:
+    try:
+        STATE.write_text(json.dumps(st, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def push(text: str) -> bool:
+    """发一条钉钉私聊。失败只记日志，不抛。"""
+    try:
+        proc = subprocess.run(
+            [DWS, "chat", "+dm", "--to", ALERT_TO, "--content", text, "--yes", "--format", "json"],
+            capture_output=True, text=True, timeout=60,
+        )
+        out = (proc.stdout or "").strip()
+        ok = '"success": true' in out.replace("\n", " ") or '"success":true' in out.replace("\n", " ")
+        if not ok:
+            log.warning("钉钉推送失败：%s %s", proc.returncode, (out or proc.stderr)[:200].replace("\n", " "))
+        return ok
+    except Exception as exc:                     # noqa: BLE001
+        log.warning("钉钉推送异常：%s", exc)
+        return False
+
+
+def _rest(path: str):
+    import base64
+    token = base64.b64encode(REST_AUTH.encode()).decode()
+    req = urllib.request.Request(REST + path, headers={"Authorization": "Basic " + token})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read())
+
+
+def _pairs() -> list[str]:
+    conf = _load(BOT_CONFIG, {})
+    return (conf.get("exchange") or {}).get("pair_whitelist") or []
+
+
+def signal_snapshot() -> dict:
+    """当前这一刻的信号面貌：形态、有效、穿越、触发、持仓。"""
+    pairs = _pairs()
+    stat = {"ts": time.time(), "pairs": len(pairs), "bear": 0, "bull": 0, "valid": 0,
+            "cross_up": 0, "cross_dn": 0, "fired": [], "under_up": 0, "ema_down": 0}
+    for pair in pairs:
+        try:
+            # 指标要足够长的历史才算得出来（EMA200、枢轴都需要），给 400 根
+            d = _rest(f"/api/v1/pair_candles?pair={pair}&timeframe=5m&limit=400")
+        except Exception:
+            continue
+        cols = d.get("columns") or []
+        rows = d.get("data") or []
+        if len(rows) < 2:
+            continue
+        idx = {c: i for i, c in enumerate(cols)}
+        cur, prev = rows[-1], rows[-2]
+        g = lambda r, n: r[idx[n]] if n in idx and idx[n] < len(r) else None   # noqa: E731
+        num = lambda v: float(v) if v not in (None, "") else None            # noqa: E731
+        bear = int(g(cur, "bearish_hs_1h") or 0)
+        bull = int(g(cur, "bullish_hs_1h") or 0)
+        valid = int(g(cur, "pattern_valid") or 0)
+        close, up, lo = num(g(cur, "close")), num(g(cur, "neckline_upper_1h")), num(g(cur, "neckline_lower_1h"))
+        ema = num(g(cur, "ema200"))
+        prev_up, prev_lo = num(g(prev, "neckline_upper_1h")), num(g(prev, "neckline_lower_1h"))
+        prev_close = num(g(prev, "close"))
+        stat["bear"] += bear
+        stat["bull"] += bull
+        stat["valid"] += 1 if (bear or bull) and valid else 0
+        if bear and valid and close and up:
+            if close < up:
+                stat["under_up"] += 1
+            if ema and close < ema:
+                stat["ema_down"] += 1
+        if bear and valid and up and prev_up and prev_close and close:
+            if prev_close > prev_up and close <= up:
+                stat["cross_dn"] += 1
+        if bull and valid and lo and prev_lo and prev_close and close:
+            if prev_close < prev_lo and close >= lo:
+                stat["cross_up"] += 1
+        if int(g(cur, "enter_long") or 0) or int(g(cur, "enter_short") or 0):
+            side = "多" if int(g(cur, "enter_long") or 0) else "空"
+            stat["fired"].append(f"{pair.split('/')[0]}{side}")
+    return stat
+
+
+def digest_text(s: dict) -> str:
+    ts = datetime.fromtimestamp(s["ts"]).strftime("%H:%M")
+    head = (f"【QuantLab {ts}】{s['pairs']} 币 5m 收盘\n"
+            f"形态 顶{s['bear']}/底{s['bull']}，有效 {s['valid']}\n")
+    if s["fired"]:
+        head += "触发：" + "、".join(s["fired"]) + "\n"
+    else:
+        head += (f"触发：无（已破上颈线 {s['under_up']}，EMA200 下方 {s['ema_down']}）\n")
+    if s["cross_dn"] or s["cross_up"]:
+        head += f"本根穿越：下破 {s['cross_dn']} 次 / 上破 {s['cross_up']} 次\n"
+    return head.rstrip()
+
+
+def _bot_unit_active() -> bool:
+    try:
+        out = subprocess.run(["systemctl", "show", "qlab-bot", "-p", "ActiveState", "--value"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+        return out == "active"
+    except Exception:
+        return False
+
+
+def _gateway_blocks(window_sec: int = 300) -> int:
+    """最近 N 秒网关被 Cloudflare / 上游挡掉的次数。"""
+    if not GATEWAY_LOG.exists():
+        return 0
+    cutoff = datetime.now() - timedelta(seconds=window_sec)
+    n = 0
+    try:
+        with GATEWAY_LOG.open(errors="ignore") as fh:
+            for line in fh.readlines()[-4000:]:
+                if "上游失败" not in line and " 401 " not in line and " 403 " not in line:
+                    continue
+                try:
+                    stamp = datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    continue
+                if stamp >= cutoff:
+                    n += 1
+    except Exception:
+        return 0
+    return n
+
+
+def health_checks(st: dict) -> list[tuple[str, str]]:
+    """返回 [(告警类型, 文案)]；静默期内的不重复推。"""
+    out: list[tuple[str, str]] = []
+    now = time.time()
+    desired = _load(DESIRED, {}).get("state")
+
+    if desired == "running" and not _bot_unit_active():
+        out.append(("bot_down", "⚠️ 机器人没在跑\n期望状态是运行，但 qlab-bot 单元不在，守护一分钟内会重拉，超过两分钟没恢复就要看一眼"))
+
+    blocks = _gateway_blocks()
+    if blocks >= 10:
+        out.append(("gateway_blocked", f"⚠️ 网关被挡 {blocks} 次（5 分钟内）\n多半是代理出口 IP 被 OKX 前面的 Cloudflare 拦，切换节点后会自愈；持续超过十分钟我来换出口"))
+
+    ws = _load(WS_STATE, {})
+    age = now - Path(WS_STATE).stat().st_mtime if Path(WS_STATE).exists() else 1e9
+    if age > 180 or not ws.get("connected"):
+        out.append(("ws_stale", f"⚠️ 行情哨兵异常\n状态文件 {int(age)} 秒没更新，connected={ws.get('connected')}，可能是 WebSocket 掉线且没重连"))
+
+    try:
+        _rest("/api/v1/status")
+    except Exception as exc:                          # noqa: BLE001
+        out.append(("rest_down", f"⚠️ 机器人接口不可达\n{type(exc).__name__}，下单和持仓都读不到，先看 qlab-bot 是否活着"))
+
+    last_signal = float(st.get("last_signal", 0) or 0)
+    if last_signal and now - last_signal > ZERO_HOURS * 3600:
+        hours = int((now - last_signal) / 3600)
+        out.append(("zero_signal", f"ℹ️ 已经 {hours} 小时没有触发信号\n策略条件没变，是行情没给到；想更灵敏可以改参数，但今天验证过放松会亏，别急着动"))
+
+    return out
+
+
+def _health_round(st: dict) -> None:
+    for kind, text in health_checks(st):
+        last = float((st["sent"] or {}).get(kind, 0) or 0)
+        if time.time() - last < COOLDOWN.get(kind, 600):
+            continue
+        if push(text):
+            st["sent"][kind] = time.time()
+            log.info("已推送告警 %s", kind)
+
+
+def _digest_round(st: dict) -> None:
+    now = time.time()
+    slot = int(now // (DIGEST_MIN * 60))
+    if slot <= st["last_digest_slot"]:
+        return
+    # K 线收盘后留 45 秒给交易所确认，没到就先等着，下一圈再来
+    if (now % (DIGEST_MIN * 60)) < 45:
+        return
+    snap = signal_snapshot()
+    if snap["fired"]:
+        st["last_signal"] = snap["ts"]
+    st["last_signal"] = st.get("last_signal") or snap["ts"]
+    ok = push(digest_text(snap))
+    # 推失败也把这个 slot 记掉：宁可少一条，也别每 15 秒重试一次刷日志
+    st["last_digest_slot"] = slot
+    log.info("摘要 slot=%s 触发=%s 推送=%s", slot, snap["fired"], ok)
+
+
+def run() -> None:
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    log.info("告警服务启动：推送对象 %s，摘要间隔 %s 分钟", ALERT_TO, DIGEST_MIN)
+    st = _state()
+    st.setdefault("last_signal", 0)
+    st.setdefault("last_digest_slot", 0)
+    st.setdefault("sent", {})
+    next_health = 0.0
+    while True:
+        try:
+            if time.time() >= next_health:
+                next_health = time.time() + 60
+                _health_round(st)
+            if DIGEST_MIN > 0:
+                _digest_round(st)
+            _save_state(st)
+        except Exception:                              # noqa: BLE001
+            log.exception("告警循环出错")
+        time.sleep(CHECK_SECS)
+
+
+if __name__ == "__main__":
+    run()
