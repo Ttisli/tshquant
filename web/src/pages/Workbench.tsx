@@ -210,6 +210,8 @@ export default function Workbench() {
     return list.sort((a: any, b: any) =>
       Number(a.entry_ts ?? a.exit_ts ?? 0) - Number(b.entry_ts ?? b.exit_ts ?? 0))
   }, [r?.trades])
+  const usable = Math.floor(wallet * 99) / 100        // freqtrade 只用 99% 做保证金
+  const stakeTooBig = stake > usable
   const running = job?.status === 'queued' || job?.status === 'running'
 
   // 曲线横轴用时间戳，并补到回测区间首尾，避免"看起来只到最后一笔成交那天"
@@ -351,6 +353,10 @@ export default function Workbench() {
 
   async function run() {
     setMsg(null)
+    if (stakeTooBig) {
+      setMsg(`每笔 ${stake}U 超过可用本金 ${usable}U（本金 ${wallet}U 的 99%），调小每笔或加大本金`)
+      return
+    }
     try {
       const j = await api.createBacktestJob({
         engine: 'freqtrade', strategy: current, scope,
@@ -423,9 +429,11 @@ export default function Workbench() {
             <input className="num" type="number" min={100} step={100} value={wallet}
               onChange={(e) => setWallet(Number(e.target.value))} style={{ width: 96 }} />USDT
           </label>
-          <label>每笔
+          <label className={stakeTooBig ? 'bad' : ''} title={`可用本金 ${usable} USDT（本金的 99%）`}>
+            每笔
             <input className="num" type="number" min={10} step={10} value={stake}
-              onChange={(e) => setStake(Number(e.target.value))} style={{ width: 80 }} />USDT
+              onChange={(e) => setStake(Number(e.target.value))}
+              style={{ width: 80, ...(stakeTooBig ? { borderColor: '#d92d20' } : {}) }} />USDT
           </label>
           <label>最多持仓
             <input className="num" type="number" min={1} max={30} value={maxOpen}
@@ -445,7 +453,9 @@ export default function Workbench() {
         <span className="jq-sep" />
         <span className="stat-line">币种 <b>{selected.length}</b> 个</span>
         <div className="jq-actions">
-          <button className="jqbtn primary" onClick={run} disabled={running || !selected.length || start >= end}>
+          <button className="jqbtn primary" onClick={run}
+            disabled={running || !selected.length || start >= end || stakeTooBig}
+            title={stakeTooBig ? `每笔不能超过可用本金 ${usable} USDT` : ''}>
             {running ? '运行中…' : '运行回测'}
           </button>
           {job?.status === 'running' && (

@@ -977,6 +977,16 @@ def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
 
 @app.post("/api/backtest/jobs")
 def create_job(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
+    # 先做和 freqtrade 一致的校验，别把英文报错甩给用户
+    stake = float(req.stake or req.margin_per_trade or settings.margin_per_trade)
+    wallet = float(req.wallet or settings.equity_usdt)
+    usable = wallet * 0.99          # freqtrade 的 tradable_balance_ratio
+    if stake > usable:
+        raise HTTPException(
+            status_code=400,
+            detail=(f"每笔 {stake:g}U 超过可用本金 {usable:.0f}U"
+                    f"（本金 {wallet:g}U 的 99%，剩下的留作手续费和浮亏缓冲）。"
+                    f"把每笔调小到 {usable:.0f}U 以下，或者把本金加大"))
     job_id = uuid.uuid4().hex[:12]
     with QUEUE_LOCK:
         ahead = len(QUEUE) + (1 if any(j.get("status") == "running" for j in JOBS.values()) else 0)
