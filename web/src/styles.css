@@ -511,3 +511,49 @@ button.backtest-pill:hover { background: #ffeacf; }
 .linkbtn { background: none; border: 0; padding: 0 0 0 10px; margin-left: 2px; font-size: 12px; color: #1a6fe0;
   cursor: pointer; font-family: inherit; }
 .linkbtn:hover { text-decoration: underline; }
+
+/* 设置页：标签在上、输入满格、底部操作条 */
+.set-body { padding: 16px; }
+.set-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px 18px; }
+.set-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.set-label { font-size: 12.5px; font-weight: 500; color: #344054; }
+.set-hint { font-size: 11.5px; color: #98a2b3; line-height: 1.4; }
+.set-field > input, .set-field > select { width: 100%; height: 34px; }
+.set-field > select { background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0h10L5 6z' fill='%23667085'/%3E%3C/svg%3E") no-repeat right 10px center;
+  -webkit-appearance: none; appearance: none; padding-right: 26px; }
+.set-secret { position: relative; display: block; }
+.set-secret input { width: 100%; height: 34px; padding-right: 48px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.set-eye { position: absolute; top: 50%; right: 6px; transform: translateY(-50%); height: 22px; padding: 0 7px;
+  font-size: 11.5px; color: #667085; background: #f2f4f7; border: 1px solid #e4e7ec; border-radius: 3px; cursor: pointer; }
+.set-eye:hover { color: #1a6fe0; background: #eaf2fe; border-color: #c7dcfb; }
+.set-tag { flex: 0 0 auto; font-size: 11.5px; color: #1a6fe0; background: #eef4ff;
+  border: 1px solid #d3e2fb; border-radius: 3px; padding: 3px 9px; }
+.set-tips { display: flex; flex-direction: column; gap: 5px; padding: 11px 13px; align-self: start;
+  background: #f8fafc; border: 1px dashed #e4e7ec; border-radius: 4px; font-size: 12px; color: #667085; line-height: 1.55; }
+.set-tips b { font-size: 12.5px; font-weight: 600; color: #344054; }
+.set-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px;
+  padding: 12px 16px; border-top: 1px solid #eef1f5; background: #fbfcfd; }
+.set-note { margin-right: auto; font-size: 12px; color: #98a2b3; }
+@media (max-width: 760px) {
+  .set-grid { grid-template-columns: 1fr; }
+  .set-body { padding: 14px; }
+  .set-foot { flex-wrap: wrap; }
+  .set-foot .jqbtn { width: 100%; }
+  .set-note { margin: 0 0 8px; }
+}
+
+/* 设置页底部操作条通栏（抵消 .set-body 的内边距） */
+.set-body > .set-foot { margin: 16px -16px -16px; }
+@media (max-width: 760px) {
+  /* 桌面段的 .panel-head 规则写在媒体查询之后，会把移动端的左对齐顶掉，这里再压一次 */
+  .panel-head { align-items: stretch; }
+  .set-body > .set-foot { margin: 14px -14px -14px; }
+  .set-tag { display: none; }
+  .set-label { font-size: 13px; }
+  .set-hint { font-size: 12px; }
+  .set-eye { height: 26px; font-size: 12px; }
+}
+.set-hint-inline { margin-left: 6px; font-style: normal; font-size: 11.5px; color: #98a2b3; font-weight: 400; }
+@media (max-width: 760px) {
+  .set-note { margin: 0 auto 8px 0; text-align: left; }
+}
