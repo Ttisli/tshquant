@@ -12,22 +12,49 @@ freqtrade 每小时刷新一次 markets，对白名单之外的三百多个合�
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
+from pathlib import Path
 
 NOISE = "Could not convert leverage tiers"
 
 
+def _whitelist() -> set[str]:
+    """从命令行里的 --config 读白名单：白名单内的合约档位出问题要留着，别一起压掉。"""
+    argv = sys.argv[1:]
+    path = ""
+    for i, arg in enumerate(argv):
+        if arg == "--config" and i + 1 < len(argv):
+            path = argv[i + 1]
+        elif arg.startswith("--config="):
+            path = arg.split("=", 1)[1]
+    if not path:
+        return set()
+    try:
+        conf = json.loads(Path(path).read_text())
+        return set(conf["exchange"]["pair_whitelist"])
+    except Exception:
+        return set()
+
+
 class _DropTierNoise(logging.Filter):
+    def __init__(self, keep: set[str]) -> None:
+        super().__init__()
+        self.keep = keep
+
     def filter(self, record: logging.LogRecord) -> bool:      # noqa: A003
         try:
-            return NOISE not in record.getMessage()
-        except Exception:                                    # 拿不到消息就别拦
+            msg = record.getMessage()
+        except Exception:
             return True
+        if NOISE not in msg:
+            return True
+        return any(pair in msg for pair in self.keep)          # 白名单的留着，其余丢掉
 
 
 def _install() -> None:
-    drop = _DropTierNoise()
+    drop = _DropTierNoise(_whitelist())
     # 消息从 freqtrade.exchange.okx 这个 logger 出来，沿途每一层都挂上，防止哪天换了出处
     for name in ("freqtrade.exchange.okx", "freqtrade.exchange", "freqtrade"):
         logging.getLogger(name).addFilter(drop)
