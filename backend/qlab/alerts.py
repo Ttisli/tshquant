@@ -293,6 +293,48 @@ def health_checks(st: dict) -> list[tuple[str, str]]:
     return out
 
 
+def _health_round(st: dict) -> None:
+    for kind, text in health_checks(st):
+        last = float((st.get("sent") or {}).get(kind, 0) or 0)
+        if time.time() - last < COOLDOWN.get(kind, 600):
+            continue
+        if push(text):
+            st.setdefault("sent", {})[kind] = time.time()
+            log.info("已推送告警 %s", kind)
+
+
+def _digest_round(st: dict) -> None:
+    now = time.time()
+    slot = int(now // (DIGEST_MIN * 60))
+    if slot <= st["last_digest_slot"]:
+        return
+    if (now % (DIGEST_MIN * 60)) < 45:       # 收盘后留 45 秒给交易所确认
+        return
+
+    snap = signal_snapshot()
+    if snap["fired"]:
+        st["last_signal"] = snap["ts"]
+    st["last_signal"] = st.get("last_signal") or snap["ts"]
+
+    ts = datetime.fromtimestamp(snap["ts"]).strftime("%H:%M")
+    pos = _open_count()
+    body = (f"**{ts} · {snap['pairs']} 个币 · 5m**\n\n"
+            f"形态 顶 {snap['bear']} / 底 {snap['bull']}　有效 {snap['valid']}\n\n"
+            f"已破上颈线 {snap['under_up']}　EMA200 下方 {snap['ema_down']}\n\n")
+    body += (f"**触发：{'、'.join(snap['fired'])}**\n\n" if snap["fired"] else "触发 无\n\n")
+    if snap["cross_dn"] or snap["cross_up"]:
+        body += f"本根穿越 下破 {snap['cross_dn']} / 上破 {snap['cross_up']}\n\n"
+    if pos is not None:
+        body += f"持仓 {pos} 笔"
+    card_upsert(st, {"title": "QuantLab · 实时信号", "body": body,
+                     "foot": f"最后更新 {ts} · 每 5 分钟原地刷新"})
+
+    if TEXT_DIGEST:
+        push(digest_text(snap))
+    st["last_digest_slot"] = slot
+    log.info("面板刷新 slot=%s 触发=%s", slot, snap["fired"])
+
+
 def run() -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
