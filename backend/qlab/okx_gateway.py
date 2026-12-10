@@ -104,8 +104,10 @@ def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[
                     with CACHE_LOCK:
                         CACHE[key] = (time.time(), resp.status_code, payload)
                 return resp.status_code, payload, resp.headers.get("content-type", "application/json")
-            if resp.status_code in (401, 407):
-                _reset_clients()                     # 多半是隧道中毒，换一条连接重试
+            if resp.status_code in (401, 403, 407):
+                # 隧道中毒会回 401/407，出口 IP 被 Cloudflare 拦（OKX 的 1034）会回 403；
+                # 两种都得换连接重试，否则会一直钉在坏节点上
+                _reset_clients()
                 last_error = f"http {resp.status_code}"
             elif 400 <= resp.status_code < 500 and resp.status_code not in (408, 429):
                 # 请求本身的问题（签名、参数、无此合约），重试不会变，直接交回去
