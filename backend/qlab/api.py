@@ -1118,6 +1118,50 @@ def export_trades(job_id: str, user: str = Depends(current_user)):
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+class SelfCheckRequest(BaseModel):
+    start: str = "2026-12-01"
+    end: str = "2026-12-10"
+    pairs: list[str] | None = None
+    job_id: str | None = None          # 传了就直接用这个回测任务的成交，不重新跑
+
+
+@app.post("/api/selfcheck")
+def selfcheck(req: SelfCheckRequest, user: str = Depends(current_user)) -> dict:
+    """信号对齐自检：回测开仓点 vs 实盘开仓点，逐条给出差异原因。"""
+    from . import selfcheck as sc
+
+    trades = None
+    if req.job_id:
+        job = JOBS.get(req.job_id)
+        if job and job.get("status") == "done":
+            trades = (job.get("result") or {}).get("trades")
+        else:                                        # 内存任务被重启清掉了，退回历史文件
+            hist = HISTORY_DIR / f"{req.job_id}.json"
+            if hist.exists():
+                trades = (json.loads(hist.read_text()) or {}).get("trades")
+        if trades is None:
+            raise HTTPException(status_code=404, detail="这个任务没有可对齐的成交明细")
+    if trades is None:
+        # 没指定就用最近一次完成的历史回测
+        items = _history_load()
+        for entry in items:
+            if entry.get("status") != "done":
+                continue
+            hist = HISTORY_DIR / f"{entry['id']}.json"
+            if hist.exists():
+                trades = (json.loads(hist.read_text()) or {}).get("trades")
+                if trades:
+                    req.start = entry.get("start") or req.start
+                    req.end = entry.get("end") or req.end
+                    break
+    if trades is None:
+        raise HTTPException(status_code=400, detail="先用同一个币池跑一次回测，再来对齐")
+
+    pairs = req.pairs or [t.get("pair") for t in trades]
+    pairs = sorted({p for p in pairs if p})
+    return sc.run(req.start, req.end, pairs, backtest_trades=trades)
+
+
 @app.get("/api/backtest/history")
 def backtest_history(user: str = Depends(current_user)) -> list[dict]:
     return _history_load()

@@ -597,6 +597,9 @@ export default function Workbench() {
               <div className="jq-metrics">
                 {[
                   ['策略收益', s ? `${s.net_pct}%` : '—', 'pnl'],
+                  ['扣成本后收益', (r as any)?.costs ? `${(r as any).costs.net_pct_after}%` : '—', 'pnl'],
+                  ['资金费', (r as any)?.costs ? `${(r as any).costs.funding_fee} U` : '—', 'up'],
+                  ['滑点', (r as any)?.costs ? `${(r as any).costs.slippage} U` : '—', 'up'],
                   ['策略年化收益', m?.annual_return_pct != null ? `${m.annual_return_pct}%` : '—', 'pnl'],
                   ['超额收益', m?.excess_return_pct != null ? `${m.excess_return_pct}%` : '—', 'pnl'],
                   ['基准收益', m?.benchmark_return_pct != null ? `${m.benchmark_return_pct}%` : '—', ''],

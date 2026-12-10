@@ -248,7 +248,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
               "entry_ts": t.get("open_timestamp")} for t in trades], wallet)
         trade_rows = [{"pnl": round(float(t.get("profit_abs") or 0), 2)} for t in trades]
         metrics = quant_metrics(equity_points, trade_rows, wallet, *_range_ms(timerange))
-        return {
+        out = {
             "engine": "freqtrade",
             "strategy": name,
             "pairs_tested": len(pairs),
@@ -272,6 +272,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                         "entry_price": t.get("open_rate"), "exit_price": t.get("close_rate"),
                         "pnl": round(float(t.get("profit_abs") or 0), 2),
                         "reason": t.get("exit_reason"),
+                        "leverage": t.get("leverage"),
                         "entry_ts": t.get("open_timestamp"), "exit_ts": t.get("close_timestamp"),
                         "entry_date": t.get("open_date"), "exit_date": t.get("close_date"),
                     }
@@ -280,9 +281,14 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 key=lambda x: int(x.get("entry_ts") or x.get("exit_ts") or 0),
             ),
             "by_pair": by_pair_map,
+            "stake": stake,
+            "wallet": wallet,
+            "leverage": None,
             "metrics": metrics,
             "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-20000:],
         }
+        from . import costs
+        return costs.apply_costs(out)
 
 
 def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
@@ -319,7 +325,7 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
     losses = [-t["pnl"] for t in trades if t["pnl"] <= 0]
     dd = max((r["summary"]["max_drawdown_pct"] for r in results), default=0.0)
     pf = (sum(t["pnl"] for t in wins) / sum(losses)) if losses else 0.0
-    return {
+    merged = {
         "engine": "freqtrade",
         "strategy": strat_name(results),
         "summary": {
@@ -343,7 +349,11 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
             f"===== 第 {i} 批（{len(b)} 个币）=====\n{(r.get('log') or '').strip()}"
             for i, (b, r) in enumerate(zip(batches, results), 1)
         )[-60000:],
+        "stake": stake,
+        "wallet": wallet,
     }
+    from . import costs
+    return costs.apply_costs(merged)
 
 
 def _read_wallet_curve(zip_path: Path) -> list[dict]:
