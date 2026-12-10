@@ -117,6 +117,10 @@ export const api = {
     request<{ content: string; bytes: number; editable: boolean }>(
       `/api/strategies/${scope}/${encodeURIComponent(name)}/source`,
     ),
+  deleteStrategy: (scope: string, name: string) =>
+    request<{ ok: boolean; deleted: string }>(`/api/strategies/${scope}/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
   saveStrategySource: (scope: string, name: string, content: string) =>
     request<{ ok: boolean; bytes: number }>(`/api/strategies/${scope}/${encodeURIComponent(name)}/source`, {
       method: 'PUT',

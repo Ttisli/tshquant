@@ -66,6 +66,18 @@ export default function Strategies({ onOpenWorkbench }: { onOpenWorkbench?: () =
     }
   }
 
+  async function remove(scope: 'private' | 'mine', cls: string, file: string) {
+    const label = scope === 'private' ? '私有策略' : '上传的策略'
+    if (!window.confirm(`删除${label} ${file}？文件会从服务器上删掉，不能恢复。`)) return
+    try {
+      await api.deleteStrategy(scope, file)
+      setMsg(`已删除 ${file}`)
+      reload()
+    } catch (e) {
+      setMsg(String(e instanceof Error ? e.message : e))
+    }
+  }
+
   async function upload(file: File) {
     try {
       await api.uploadStrategy(file)
@@ -119,7 +131,12 @@ export default function Strategies({ onOpenWorkbench }: { onOpenWorkbench?: () =
                 <td>{s.file}</td>
                 <td>{s.timeframe}</td>
                 <td className="mono">{s.bytes} B</td>
-                <td className="act"><button className="ghost small" onClick={() => openEditor(s.key, s.file)}>编辑源码</button></td>
+                <td className="act">
+                  <button className="ghost small" onClick={() => openEditor(s.key, s.file)}>编辑源码</button>
+                  <button className="ghost small danger" disabled={s.class === active && running}
+                    title={s.class === active && running ? '正在实盘运行，先停止机器人' : '删除这个策略文件'}
+                    onClick={() => remove(s.key as 'private' | 'mine', s.class, s.file)}>删除</button>
+                </td>
               </tr>
             ))}
             {!privateList.length && !mineList.length && <tr><td colSpan={5} className="empty">还没有策略文件</td></tr>}

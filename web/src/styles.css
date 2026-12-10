@@ -561,3 +561,6 @@ button.backtest-pill:hover { background: #ffeacf; }
 .set-masked { color: #475467; background: #f8fafc; letter-spacing: .5px; cursor: default; }
 .set-secret .set-eye { min-width: 40px; }
 .set-tag.warn { color: #8a4b12; background: #fff5e8; border-color: #f3d8b4; }
+/* 策略行里的次要操作 */
+.act .ghost.small + .ghost.small { margin-left: 6px; }
+.ghost.small.danger:hover:not(:disabled) { border-color: #d92d20; color: #d92d20; }

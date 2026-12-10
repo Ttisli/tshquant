@@ -252,6 +252,28 @@ def create_strategy(body: NewStrategyRequest, user: str = Depends(current_user))
             "dir": str(dst_dir), "content": content}
 
 
+@app.delete("/api/strategies/{scope}/{name}")
+def delete_strategy(scope: str, name: str, user: str = Depends(current_user)) -> dict:
+    """删掉一个策略文件。正在实盘跑的、或者被上层策略 import 的不动。"""
+    path = _strategy_path(scope, name, user)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    cls = path.stem
+    bot = app.state.bot
+    if bot.running() and (bot.info or {}).get("strategy") == cls:
+        raise HTTPException(status_code=409, detail="这个策略正在实盘运行，先停止机器人再删")
+    path.unlink()
+    cache = path.parent / "__pycache__"
+    if cache.is_dir():
+        for stale in cache.glob(f"{cls}.*.pyc"):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+    log.info("用户 %s 删除策略 %s/%s", user, scope, name)
+    return {"ok": True, "deleted": name, "scope": scope}
+
+
 @app.get("/api/strategies/{scope}/{name}/source")
 def read_strategy_source(scope: str, name: str, user: str = Depends(current_user)) -> dict:
     path = _strategy_path(scope, name, user)
