@@ -43,6 +43,7 @@ export default function Workbench() {
   const [msg, setMsg] = useState<string | null>(null)
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [groupDay, setGroupDay] = useState(false)
+  const [picked, setPicked] = useState<string[]>([])
 
   useEffect(() => {
     api.strategies().then((r) => {
@@ -186,6 +187,33 @@ export default function Workbench() {
     })
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
   }, [trades, groupDay])
+
+  async function deleteHistory(ids: string[]) {
+    if (!ids.length) return
+    const msg = ids.length === 1
+      ? '删除这条历史回测？'
+      : `删除选中的 ${ids.length} 条历史回测？`
+    if (!window.confirm(msg)) return
+    try {
+      await api.historyDelete(ids)
+      setPicked([])
+      setHistory(await api.backtestHistory())
+    } catch (e) {
+      window.alert(String(e instanceof Error ? e.message : e))
+    }
+  }
+
+  async function clearHistory() {
+    if (!history.length) return
+    if (!window.confirm(`清空全部 ${history.length} 条历史回测？明细文件一起删掉，不能恢复`)) return
+    try {
+      await api.historyDelete([])
+      setPicked([])
+      setHistory([])
+    } catch (e) {
+      window.alert(String(e instanceof Error ? e.message : e))
+    }
+  }
 
   async function saveCode() {
     const [pScope, pFile] = pick.split('|')
@@ -389,14 +417,32 @@ export default function Workbench() {
                   <b>{history.filter((h) => h.status !== 'done').length}</b></div>
                 <div className="jq-metric"><span>说明</span><b>点某一行加载当时结果</b></div>
               </div>
+              <div className="tbl-tools">
+                <label className="pickall">
+                  <input type="checkbox" checked={!!history.length && picked.length === history.length}
+                    onChange={(e) => setPicked(e.target.checked ? history.map((h) => h.id) : [])} />
+                  全选
+                </label>
+                <span className="muted">已选 {picked.length} / {history.length}</span>
+                <div className="spacer" />
+                <button className="jqbtn" disabled={!picked.length}
+                  onClick={() => deleteHistory(picked)}>删除选中</button>
+                <button className="jqbtn" disabled={!history.length} onClick={clearHistory}>清空全部</button>
+              </div>
+
               <table className="jq-table">
                 <thead>
-                  <tr><th>完成时间</th><th>策略</th><th>区间</th><th>本金</th><th>每笔</th>
-                    <th>币种</th><th>笔数</th><th>收益率</th><th>回撤</th><th>胜率</th><th></th></tr>
+                  <tr><th className="pick"></th><th>完成时间</th><th>策略</th><th>区间</th><th>本金</th><th>每笔</th>
+                    <th>币种</th><th>笔数</th><th>收益率</th><th>回撤</th><th>胜率</th><th className="act">操作</th></tr>
                 </thead>
                 <tbody>
                   {history.map((h) => (
                     <tr key={h.id}>
+                      <td className="pick">
+                        <input type="checkbox" checked={picked.includes(h.id)}
+                          onChange={(e) => setPicked((cur) => e.target.checked
+                            ? [...cur, h.id] : cur.filter((x) => x !== h.id))} />
+                      </td>
                       <td>{new Date(h.finished * 1000).toLocaleString('zh-CN', { hour12: false }).slice(5, 16)}</td>
                       <td>{h.strategy ?? '-'}</td>
                       <td>{h.start} ~ {h.end}</td>
@@ -409,14 +455,15 @@ export default function Workbench() {
                       </td>
                       <td>{h.summary ? `${h.summary.max_drawdown_pct}%` : '-'}</td>
                       <td>{h.summary ? `${h.summary.win_rate}%` : '-'}</td>
-                      <td>
+                      <td className="act">
                         {h.status === 'done'
                           ? <button className="jqbtn" onClick={() => loadHistory(h.id)}>查看</button>
                           : <span className="jq-hint">{h.error?.slice(0, 12) ?? '—'}</span>}
+                        <button className="jqbtn danger" onClick={() => deleteHistory([h.id])}>删除</button>
                       </td>
                     </tr>
                   ))}
-                  {!history.length && <tr><td colSpan={11} className="empty">还没有历史回测，跑一次就会记下来</td></tr>}
+                  {!history.length && <tr><td colSpan={12} className="empty">还没有历史回测，跑一次就会记下来</td></tr>}
                 </tbody>
               </table>
             </>

@@ -977,6 +977,34 @@ def backtest_history(user: str = Depends(current_user)) -> list[dict]:
     return _history_load()
 
 
+class HistoryDeleteRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+
+
+@app.post("/api/backtest/history/delete")
+def backtest_history_delete(req: HistoryDeleteRequest, user: str = Depends(current_user)) -> dict:
+    """删除历史回测记录：明细 json + 索引条目一起删。ids 为空表示清空全部。"""
+    entries = _history_load()
+    targets = {i for i in req.ids if i}
+    keep, removed = [], []
+    for e in entries:
+        eid = e.get("id")
+        if not eid:
+            continue
+        if (not targets) or (eid in targets):
+            path = HISTORY_DIR / f"{eid}.json"
+            if path.exists():
+                try:
+                    path.unlink()
+                except Exception:                 # noqa: BLE001
+                    pass
+            removed.append(eid)
+        else:
+            keep.append(e)
+    _history_save(keep)
+    return {"removed": len(removed), "ids": removed, "left": len(keep)}
+
+
 @app.get("/api/backtest/history/{entry_id}")
 def backtest_history_item(entry_id: str, user: str = Depends(current_user)) -> dict:
     if "/" in entry_id or ".." in entry_id:

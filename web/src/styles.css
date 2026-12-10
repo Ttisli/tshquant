@@ -448,3 +448,18 @@ button:not(.jqbtn):not(.ghost):not(.jqt):not(.link):not(.upload):disabled { opac
   background: #fff; color: #667085; cursor: pointer; font-family: inherit; }
 .tv-chip:hover { border-color: #1a6fe0; color: #1a6fe0; }
 .tv-chip.on { background: #eaf2fe; border-color: #c7dcfb; color: #1557b0; font-weight: 600; }
+
+/* 历史回测表格工具条 */
+.tbl-tools { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-bottom: 1px solid #eef1f5;
+  font-size: 12.5px; color: #475467; }
+.tbl-tools .pickall { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.tbl-tools .spacer { flex: 1; }
+.jq-table th.pick, .jq-table td.pick { width: 34px; text-align: center; }
+.jq-table td.act { white-space: nowrap; }
+.jq-table td.act .jqbtn + .jqbtn { margin-left: 6px; }
+.jqbtn.danger { color: #b42318; border-color: #f4cdc8; }
+.jqbtn.danger:hover:not(:disabled) { background: #fef3f2; border-color: #f04438; color: #b42318; }
+
+/* 操作列里的错误摘要不要撑破列宽 */
+.jq-table td.act .jq-hint { display: inline-block; max-width: 132px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; margin-right: 6px; }

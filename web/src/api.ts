@@ -131,6 +131,10 @@ export const api = {
   resumeJob: (id: string) => request<{ paused: boolean }>(`/api/backtest/jobs/${id}/resume`, { method: 'POST' }),
   cancelJob: (id: string) => request<{ canceled: boolean }>(`/api/backtest/jobs/${id}/cancel`, { method: 'POST' }),
   backtestHistory: () => request<HistoryItem[]>('/api/backtest/history'),
+  historyDelete: (ids: string[]) =>
+    request<{ removed: number; left: number }>('/api/backtest/history/delete', {
+      method: 'POST', body: JSON.stringify({ ids }),
+    }),
   exportTrades: async (id: string) => {
     const res = await fetch(`/api/backtest/jobs/${id}/trades.xlsx`, {
       headers: auth.token ? { Authorization: `Bearer ${auth.token}` } : {},
@@ -263,6 +267,7 @@ export const botApi = {
     request<{ items: BotEvent[]; total: number; page: number; size: number; pages: number }>(
       `/api/bot/events?page=${page}&size=${size}`),
 }
+
 
 export const configApi = {
   get: () => request<RuntimeConfig>('/api/config'),
