@@ -1,0 +1,17 @@
+/root/quant/qlab/backend/runtime/bot.log
+/root/quant/qlab/backend/runtime/bot_stdout.log
+/root/quant/qlab_gateway.log
+/root/quant/qlab_server.log
+/root/quant/qlab_supervise.log
+/root/quant/qlab_notify.log
+/root/quant/qlab_ws.log
+/root/vps/xray/logs/*.log {
+    daily
+    size 20M
+    rotate 5
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

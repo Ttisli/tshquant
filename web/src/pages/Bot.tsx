@@ -21,6 +21,10 @@ function nextCloseIn(ws: WsState | null, nowMs: number): number {
 
 export default function Bot() {
   const [snap, setSnap] = useState<BotSnapshot | null>(null)
+  const [logLimit, setLogLimit] = useState(200)
+  const [stuck, setStuck] = useState(true)          // 贴着最新；往上翻看历史时暂停自动跳
+  const [rawLog, setRawLog] = useState(false)       // 是否连心跳这类噪音一起看
+  const logBox = useRef<HTMLDivElement>(null)
   const [strategies, setStrategies] = useState<BotStrategy[]>([])
   const [strategy, setStrategy] = useState('')
   const [pairs, setPairs] = useState<string[]>([])
@@ -134,6 +138,33 @@ export default function Bot() {
 
   const totalOpen = useMemo(
     () => (snap?.open_trades ?? []).reduce((a, t) => a + (t.profit_abs ?? 0), 0), [snap])
+  // 日志只留末尾 N 行并按级别上色；停在底部就跟随，翻上去看历史时不拽回来
+  const logLines = useMemo(() => {
+    const all = snap?.log ?? []
+    // 心跳、钱包同步、撤单检查每分钟都写，留着把真正的问题淹了
+    const quiet = rawLog ? all : all.filter((l) => !/Bot heartbeat|Wallets synced|Updating \d+ open orders/.test(l))
+    // 上游返回 Cloudflare 错误页时，整段 HTML 会被写进日志，这里折叠成一行
+    const isHtml = (l: string) => /^\s*<\/?[a-zA-Z!]/.test(l) || /^\s*<!--/.test(l)
+    const kept = quiet.filter((l) => !isHtml(l))
+    const dropped = quiet.length - kept.length
+    const out = kept.slice(-logLimit)
+    if (dropped > 0) out.push(`…已折叠 ${dropped} 行 HTML 响应体`)
+    return out
+  }, [snap?.log, logLimit, rawLog])
+  const logLevel = (line: string) =>
+    /ERROR|Traceback|Exception/.test(line) ? 'lv-err'
+      : /WARNING/.test(line) ? 'lv-warn'
+      : /INFO/.test(line) ? 'lv-info' : 'lv-dim'
+  const scrollLogToBottom = () => {
+    const el = logBox.current
+    if (el) el.scrollTop = el.scrollHeight
+  }
+  useEffect(() => {
+    if (!stuck) return
+    const el = logBox.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [logLines, stuck])
+
   const pnlClass = (v: number) => (v === 0 ? 'num-flat' : v > 0 ? 'num-pos' : 'num-neg')
 
   return (
@@ -367,8 +398,30 @@ export default function Bot() {
       </section>
 
       <section className="panel">
-        <div className="panel-head"><h2>机器人日志（最近 200 行）</h2></div>
-        <pre className="jq-log">{(snap?.log ?? []).join('\n') || '（暂无日志）'}</pre>
+        <div className="panel-head">
+          <h2>机器人日志</h2>
+          <div className="log-tools">
+            {[50, 200, 500].map((n) => (
+              <button key={n} className={`chipbtn ${logLimit === n ? 'on' : ''}`}
+                onClick={() => { setLogLimit(n); setStuck(true) }}>{n} 行</button>
+            ))}
+            <button className={`chipbtn ${rawLog ? 'on' : ''}`} onClick={() => setRawLog(!rawLog)}>含心跳</button>
+            <button className="jqbtn small" onClick={() => { setStuck(true); scrollLogToBottom() }}>跳到最新</button>
+          </div>
+        </div>
+        <div className={`bot-log ${stuck ? '' : 'paused'}`} ref={logBox}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            setStuck(el.scrollHeight - el.scrollTop - el.clientHeight < 24)
+          }}>
+          {logLines.length
+            ? logLines.map((line, i) => (
+                <div key={i} className={`log-line ${logLevel(line)}`}>
+                  {line.length > 600 ? `${line.slice(0, 600)} …（这一行 ${line.length} 字符，已截断）` : line}
+                </div>
+              ))
+            : <div className="log-line mute">（暂无日志）</div>}
+        </div>
       </section>
     </>
   )

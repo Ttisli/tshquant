@@ -564,3 +564,22 @@ button.backtest-pill:hover { background: #ffeacf; }
 /* 策略行里的次要操作 */
 .act .ghost.small + .ghost.small { margin-left: 6px; }
 .ghost.small.danger:hover:not(:disabled) { border-color: #d92d20; color: #d92d20; }
+
+/* 机器人日志：固定高度内部滚动，按级别上色 */
+.log-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chipbtn { height: 26px; padding: 0 10px; font-size: 12px; color: #475467; background: #fff;
+  border: 1px solid #e4e7ec; border-radius: 3px; cursor: pointer; font-family: inherit; }
+.chipbtn:hover { border-color: #1a6fe0; color: #1a6fe0; }
+.chipbtn.on { background: #eaf2fe; border-color: #c7dcfb; color: #1a6fe0; }
+.bot-log { height: 300px; overflow: auto; margin: 0 16px 14px; padding: 10px 12px;
+  background: #0f141c; border-radius: 4px; font-family: ui-monospace, Menlo, monospace;
+  font-size: 11.5px; line-height: 1.55; }
+.bot-log.paused { box-shadow: inset 0 0 0 1px #334155; }
+.log-line { white-space: pre-wrap; word-break: break-all; color: #93a1b1; }
+.log-line.lv-info { color: #8b98a8; }
+.log-line.lv-warn { color: #f0b429; }
+.log-line.lv-err { color: #ff8b7d; }
+.log-line.lv-dim, .log-line.mute { color: #6b7889; }
+@media (max-width: 760px) {
+  .bot-log { height: 240px; margin: 0 14px 12px; font-size: 11px; }
+}
