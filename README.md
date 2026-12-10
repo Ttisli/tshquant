@@ -4,8 +4,6 @@
 看结果、开机器人。后端 FastAPI，前端 React + Vite，行情用本地 Feather，成交落 SQLite，
 OKX 请求先过一个本地网关做限流和重试。
 
-> 仓库里不含任何策略源码和交易所密钥：`private_strategies/`、`runtime/`、行情数据都在 `.gitignore` 里。
-
 ---
 
 ## 架构
@@ -71,8 +69,8 @@ backend/qlab/
   data.py live.py   行情读取与实时 K 线
   auth.py config.py runtime_config.py logs.py storage.py models.py
 web/               Vite + React + TypeScript + Recharts
-private_strategies/ 私有策略（gitignore，不进仓库）
-runtime/           用户库、机器人配置、交易流水、回测历史（gitignore）
+private_strategies/ 私有策略
+runtime/           用户库、机器人配置、交易流水、回测历史
 ```
 
 ## 快速开始
