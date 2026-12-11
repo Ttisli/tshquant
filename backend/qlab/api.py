@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import os
 import subprocess
@@ -965,7 +966,9 @@ def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
     control = ft_backend.BacktestControl()
     JOBS[job_id].update({"status": "running", "control": control, "paused": False})
     try:
-        result = _freqtrade_backtest(req, user, control=control)
+        result = _freqtrade_backtest(req, user, control=control,
+                                     log_path=Path(JOBS[job_id].get("log_path") or ""),
+                                     tag=job_id)
         JOBS[job_id].update({"status": "done", "result": result, "finished": time.time()})
         log.info("回测任务 %s 完成（%s 笔）", job_id, result["summary"]["trades"])
         _history_add(JOBS[job_id], "done")
@@ -999,8 +1002,10 @@ def create_job(req: BacktestRequest, user: str = Depends(current_user)) -> dict:
     job_id = uuid.uuid4().hex[:12]
     with QUEUE_LOCK:
         ahead = len(QUEUE) + (1 if any(j.get("status") == "running" for j in JOBS.values()) else 0)
+        log_file = settings.db_path.parent / "backtest_logs" / f"{job_id}.log"
         JOBS[job_id] = {"id": job_id, "status": "queued", "owner": user, "created": time.time(),
-                        "paused": False, "queue_ahead": ahead, "request": req.model_dump()}
+                        "paused": False, "queue_ahead": ahead, "request": req.model_dump(),
+                        "log_path": str(log_file)}
         QUEUE.append({"id": job_id, "req": req, "user": user})
     _ensure_worker()
     log.info("回测任务 %s 已提交（%s），前面还有 %s 个", job_id, req.strategy or req.pair, ahead)
@@ -1214,6 +1219,46 @@ def backtest_history_item(entry_id: str, user: str = Depends(current_user)) -> d
     return json.loads(path.read_text())
 
 
+@app.get("/api/backtest/jobs/{job_id}/log")
+def backtest_job_log(job_id: str, user: str = Depends(current_user), tail: int = 200) -> dict:
+    """回测实时日志与进度：直接 tail 进程 stdout，前端边跑边看。"""
+    job = JOBS.get(job_id)
+    if not job or job["owner"] != user:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    path = Path(job.get("log_path") or "")
+    text = ""
+    if path and path.exists():
+        try:
+            with path.open("rb") as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                fh.seek(max(0, size - 200_000))
+                text = fh.read().decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+
+    # rich 的进度条用 \r 覆盖，取最后一段
+    chunks = [c for c in text.replace("\r", "\n").splitlines() if c.strip()]
+    progress = None
+    for line in reversed(chunks[-400:]):
+        m = re.search(r"(\d+)\s*/\s*(\d+)\s+(\d+)%", line)
+        if m:
+            done, total = int(m.group(1)), int(m.group(2))
+            progress = {"done": done, "total": total,
+                        "pct": round(done / total * 100, 1) if total else 0.0,
+                        "line": line.strip()[-160:]}
+            break
+    batch = None
+    for line in reversed(chunks[-400:]):
+        m = re.search(r"分批回测 (\d+)/(\d+)", line)
+        if m:
+            batch = {"done": int(m.group(1)), "total": int(m.group(2))}
+            break
+    return {"job_id": job_id, "status": job.get("status"), "progress": progress,
+            "batch": batch, "memory_pct": round(ft_backend.mem_used_pct(), 1),
+            "lines": chunks[-tail:]}
+
+
 @app.get("/api/backtest/jobs/{job_id}")
 def get_job(job_id: str, user: str = Depends(current_user)) -> dict:
     job = JOBS.get(job_id)
@@ -1230,7 +1275,8 @@ def list_jobs(user: str = Depends(current_user)) -> list[dict]:
 
 
 def _freqtrade_backtest(req: BacktestRequest, user: str,
-                        control: "ft_backend.BacktestControl | None" = None) -> dict:
+                        control: "ft_backend.BacktestControl | None" = None,
+                        log_path: Path | None = None, tag: str = "") -> dict:
     if not req.strategy:
         raise HTTPException(status_code=400, detail="需要指定策略类名")
     strategy_dir = PRIVATE_STRATEGY_DIR if req.scope == "private" else (UPLOAD_DIR / user.replace("@", "_"))
@@ -1256,6 +1302,7 @@ def _freqtrade_backtest(req: BacktestRequest, user: str,
             strategy_dir=strategy_dir,
             pairs=pairs,
             risk=risk,
+            log_path=log_path, tag=tag,
             timerange=timerange,
             stake=req.stake or req.margin_per_trade or settings.margin_per_trade,
             wallet=req.wallet or settings.equity_usdt,

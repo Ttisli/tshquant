@@ -51,6 +51,10 @@ export default function Workbench() {
   const [groupDay, setGroupDay] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
   const [showPairs, setShowPairs] = useState(false)
+  const [liveLog, setLiveLog] = useState<string[]>([])
+  const [liveProg, setLiveProg] = useState<{ pct: number; done: number; total: number } | null>(null)
+  const [liveBatch, setLiveBatch] = useState<{ done: number; total: number } | null>(null)
+  const [memPct, setMemPct] = useState<number | null>(null)
   const pickNow = useRef('')
 
   useEffect(() => {
@@ -167,6 +171,27 @@ export default function Workbench() {
   useEffect(() => {
     localStorage.setItem('qlab_bt_params', JSON.stringify({ start, end, wallet, stake, maxOpen, pairs: selected }))
   }, [start, end, wallet, stake, maxOpen, selected])
+
+  // 运行中实时拉日志：进度条 + 尾行，边跑边看
+  useEffect(() => {
+    if (!job?.id) return
+    const running = job.status === 'running' || job.status === 'queued'
+    if (!running) return
+    let stop = false
+    const pull = async () => {
+      try {
+        const r = await api.backtestLog(job.id, 120)
+        if (stop) return
+        setLiveLog((r.lines as string[]) ?? [])
+        setLiveProg(r.progress ?? null)
+        setLiveBatch(r.batch ?? null)
+        setMemPct(typeof r.memory_pct === 'number' ? r.memory_pct : null)
+      } catch { /* 忽略单次失败 */ }
+    }
+    pull()
+    const id = window.setInterval(pull, 2000)
+    return () => { stop = true; window.clearInterval(id) }
+  }, [job?.id, job?.status])
 
   useEffect(() => {
     if (!job || ['done', 'error', 'canceled'].includes(job.status)) return
@@ -778,13 +803,29 @@ export default function Workbench() {
           {tab === 'detail' && section === 'log' && (
             <>
               <div className="jq-chartbar">
-                <span className="jq-hint">
-                  日志长度 {(r?.log ?? '').length.toLocaleString()} 字符
-                  {(r?.summary as any)?.batches ? ` · ${(r.summary as any).batches} 批合并` : ''}
-                </span>
+                {running ? (
+                  <>
+                    <span className="jq-hint">
+                      {liveProg && liveProg.pct < 100
+                        ? `${liveBatch ? `第 ${liveBatch.done}/${liveBatch.total} 批 · ` : ''}进度 ${liveProg.pct}%（${liveProg.done}/${liveProg.total}）`
+                        : liveProg ? '计算完成，正在汇总结果…'
+                        : (liveBatch ? `第 ${liveBatch.done}/${liveBatch.total} 批 · 加载数据` : '启动中')}
+                      {memPct !== null ? ` · 内存 ${memPct}%` : ''}
+                    </span>
+                    <div className="bt-progress">
+                      <i style={{ width: `${liveProg?.pct ?? 3}%` }} />
+                    </div>
+                  </>
+                ) : (
+                  <span className="jq-hint">
+                    日志长度 {(r?.log ?? '').length.toLocaleString()} 字符
+                    {(r?.summary as any)?.batches ? ` · ${(r.summary as any).batches} 批合并` : ''}
+                  </span>
+                )}
               </div>
-              <pre className="jq-log">{(r?.log as string)?.trim()
-                || '这次回测没有日志输出（历史任务可能没存日志，重跑一次就有了）'}</pre>
+              <pre className="jq-log">{(running
+                ? (liveLog.join('\n') || '正在启动回测进程…')
+                : ((r?.log as string)?.trim() || '这次回测没有日志输出（历史任务可能没存日志，重跑一次就有了）'))}</pre>
             </>
           )}
 

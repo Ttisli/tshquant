@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import json
+import signal
 import logging
 import os
 import subprocess
+import threading
 import time
 import tempfile
 import zipfile
@@ -167,9 +169,72 @@ def _range_ms(timerange: str) -> tuple[int, int]:
         return (int((now - _dt.timedelta(days=730)).timestamp() * 1000), int(now.timestamp() * 1000))
 
 
+
+# ---------- 内存保护 ----------
+MEM_LIMIT_PCT = float(os.environ.get("QLAB_BT_MEM_LIMIT", "82"))
+MEM_RESUME_PCT = float(os.environ.get("QLAB_BT_MEM_RESUME", "74"))
+
+
+def mem_used_pct() -> float:
+    """当前内存占用百分比（不含缓存），用于回测限流。"""
+    try:
+        info = {}
+        for line in open("/proc/meminfo"):
+            k, v = line.split(":", 1)
+            info[k] = float(v.strip().split()[0])
+        total = info.get("MemTotal", 1.0)
+        avail = info.get("MemAvailable", 0.0)
+        return (total - avail) / total * 100
+    except Exception:
+        return 0.0
+
+
+class _MemGuard:
+    """盯着子进程：内存到 85% 就 SIGSTOP 冻住，回落到 78% 再 SIGCONT。
+
+    这样宁可慢一点，也不会把机器打到 OOM 卡死。
+    """
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.proc = proc
+        self.paused = False
+        self.stop = threading.Event()
+        self.peak = 0.0
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "_MemGuard":
+        self.thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self.stop.is_set():
+            pct = mem_used_pct()
+            self.peak = max(self.peak, pct)
+            try:
+                if not self.paused and pct >= MEM_LIMIT_PCT:
+                    self.proc.send_signal(signal.SIGSTOP)
+                    self.paused = True
+                    logging.getLogger("qlab.ft").warning("内存 %.0f%% 触及上限，暂停回测进程", pct)
+                elif self.paused and pct <= MEM_RESUME_PCT:
+                    self.proc.send_signal(signal.SIGCONT)
+                    self.paused = False
+                    logging.getLogger("qlab.ft").info("内存回落到 %.0f%%，继续回测", pct)
+            except Exception:
+                break
+            self.stop.wait(2.0)
+
+    def close(self) -> None:
+        self.stop.set()
+        if self.paused:
+            try:
+                self.proc.send_signal(signal.SIGCONT)
+            except Exception:
+                pass
+
 def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                  stake: float, wallet: float, max_open: int, timeout: int = 900,
-                 control: BacktestControl | None = None, risk: dict | None = None) -> dict:
+                 control: BacktestControl | None = None, risk: dict | None = None,
+                 log_path: Path | None = None, tag: str = "") -> dict:
     strategy_dir = Path(strategy_dir)
     if not (strategy_dir / f"{strategy}.py").exists():
         raise FileNotFoundError(f"策略文件不存在：{strategy_dir / (strategy + '.py')}")
@@ -201,13 +266,17 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         ]
         Path(tmp_path / "user_data").mkdir(exist_ok=True)
         proc = None
-        out_path = tmp_path / "ft.log"
+        out_path = Path(log_path) if log_path else (tmp_path / "ft.log")
+        if log_path:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text("")            # 每次重跑都从空文件开始，前端好 tail
         for attempt in range(1, 3):
             if control is not None and control.should_cancel():
                 raise BacktestCanceled("已取消")
             with out_path.open("w") as fh:
                 proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
                                         text=True, env=env, start_new_session=True)
+                guard = _MemGuard(proc).start()
                 if control is not None:
                     control.register(proc)
                 try:
@@ -215,6 +284,8 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     raise
+                finally:
+                    guard.close()
             if control is not None:
                 control.register(None)
                 if control.should_cancel():
@@ -298,24 +369,50 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
 def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                          stake: float, wallet: float, max_open: int, batch_size: int = 6,
                          timeout: int = 900, control: BacktestControl | None = None,
-                         risk: dict | None = None) -> dict:
+                         risk: dict | None = None,
+                         log_path: Path | None = None, tag: str = "") -> dict:
     """分批跑同一策略，再把结果合并，避免一次性加载全部币导致内存打爆。"""
     if len(pairs) <= batch_size:
         return run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=pairs,
                             timerange=timerange, stake=stake, wallet=wallet,
-                            max_open=max_open, timeout=timeout, control=control, risk=risk)
+                            max_open=max_open, timeout=timeout, control=control, risk=risk,
+                            log_path=log_path, tag=tag)
 
     batches = [pairs[i:i + batch_size] for i in range(0, len(pairs), batch_size)]
     log = logging.getLogger("qlab.ft")
-    results = []
-    for idx, batch in enumerate(batches, 1):
-        log.info("分批回测 %s/%s：%s 个币", idx, len(batches), len(batch))
-        if control is not None and control.should_cancel():
-            raise BacktestCanceled("已取消")
-        results.append(run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=batch,
+    results: list[dict | None] = [None] * len(batches)
+
+    def _one(idx: int, batch: list[str]) -> None:
+        log.info("分批回测 %s/%s：%s 个币（%s）", idx + 1, len(batches), len(batch), tag or "默认")
+        results[idx] = run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=batch,
                                     timerange=timerange, stake=stake, wallet=wallet,
                                     max_open=max_open, timeout=timeout, control=control,
-                                    risk=risk))
+                                    risk=risk, log_path=log_path, tag=tag)
+
+    log_path = log_path  # 每批共用同一个日志文件，前端只看一份
+    errors: list[BaseException] = []
+
+    def _worker(idx: int, batch: list[str]) -> None:
+        try:
+            _one(idx, batch)
+        except BaseException as exc:               # noqa: BLE001
+            errors.append(exc)
+
+    # 并发跑，但先把内存占用压到阈值以下；单批太大就退化成串行
+    from concurrent.futures import ThreadPoolExecutor
+    # 只有内存宽裕时才并发；这台 3.6G 的机器上两批 6 个币就会顶到 85%
+    workers = 2 if mem_used_pct() < 45 else 1
+    log.info("分批回测启动：%s 批，并发 %s，内存 %.0f%%", len(batches), workers, mem_used_pct())
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for i, b in enumerate(batches):
+            if control is not None and control.should_cancel():
+                raise BacktestCanceled("已取消")
+            while mem_used_pct() >= MEM_LIMIT_PCT:      # 排队前先等内存回落
+                time.sleep(2)
+            pool.submit(_worker, i, b)
+    if errors:
+        raise errors[0]
+    results = [r for r in results if r]
     trades = [t for r in results for t in r["trades"]]
     merged_curve = _equity_from_trades(trades, wallet)
     by_pair: dict[str, dict] = {}

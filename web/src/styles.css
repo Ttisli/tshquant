@@ -608,3 +608,7 @@ button.backtest-pill:hover { background: #ffeacf; }
 .pair-panel-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .pair-panel .pairgrid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); max-height: 220px; }
 .linkbtn.on { color: #1557b0; text-decoration: underline; }
+
+/* 回测进度条 */
+.bt-progress { flex: 1; min-width: 120px; height: 6px; border-radius: 3px; background: #eef1f5; overflow: hidden; }
+.bt-progress > i { display: block; height: 100%; background: #1a6fe0; transition: width .4s ease; }
