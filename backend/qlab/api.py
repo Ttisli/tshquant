@@ -1298,7 +1298,7 @@ def _freqtrade_backtest(req: BacktestRequest, user: str,
             "tp30": req.tp30 if req.tp30 is not None else settings.take_profit_30,
             "tp60": req.tp60 if req.tp60 is not None else settings.take_profit_60,
         }
-        return ft_backend.run_backtest_batched(
+        result = ft_backend.run_backtest_batched(
             strategy=req.strategy,
             strategy_dir=strategy_dir,
             pairs=pairs,
@@ -1311,6 +1311,19 @@ def _freqtrade_backtest(req: BacktestRequest, user: str,
             max_open=req.max_open or settings.max_open_trades,
             control=control,
         )
+        # 把这次用的风控与持仓上限一起返回，收益概述里直接展示，不用再猜
+        result["run_config"] = {
+            "max_open": int(req.max_open or settings.max_open_trades),
+            "max_concurrent": result.get("max_concurrent"),
+            "stoploss_pct": round(float(risk["stoploss"]) * 100, 2),
+            "trailing": bool(risk["trailing"]),
+            "trailing_start_pct": round(float(risk["trailing_start"]) * 100, 2),
+            "trailing_gap_pct": round(float(risk["trailing_gap"]) * 100, 2),
+            "tp0_pct": round(float(risk["tp0"]) * 100, 2),
+            "tp30_pct": round(float(risk["tp30"]) * 100, 2),
+            "tp60_pct": round(float(risk["tp60"]) * 100, 2),
+        }
+        return result
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ft_backend.BacktestCanceled:

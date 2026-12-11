@@ -232,6 +232,24 @@ class _MemGuard:
             except Exception:
                 pass
 
+
+def max_concurrent_trades(trades: list[dict]) -> int:
+    """同时持仓的峰值：开仓 +1、平仓 -1 扫一遍时间轴。"""
+    events: list[tuple[int, int]] = []
+    for t in trades or []:
+        a = int(t.get("entry_ts") or 0)
+        b = int(t.get("exit_ts") or a)
+        events.append((a, 1))
+        events.append((b, -1))
+    events.sort(key=lambda x: (x[0], x[1]))      # 同一时刻先平后开，避免把替换算成叠加
+    cur = peak = 0
+    for _, delta in events:
+        cur += delta
+        peak = max(peak, cur)
+    return peak
+
+
+
 def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                  stake: float, wallet: float, max_open: int, timeout: int = 900,
                  control: BacktestControl | None = None, risk: dict | None = None,
@@ -359,6 +377,9 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 ],
                 key=lambda x: int(x.get("entry_ts") or x.get("exit_ts") or 0),
             ),
+            "max_concurrent": max_concurrent_trades([
+                {"entry_ts": t.get("open_timestamp"), "exit_ts": t.get("close_timestamp")}
+                for t in trades]),
             "by_pair": by_pair_map,
             "stake": stake,
             "wallet": wallet,
@@ -456,6 +477,7 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
         "equity": merged_curve,
         "metrics": quant_metrics(merged_curve, trades, wallet, *_range_ms(timerange)),
         "trades": sorted(trades, key=lambda x: int(x.get("entry_ts") or x.get("exit_ts") or 0)),
+        "max_concurrent": max_concurrent_trades(trades),
         "by_pair": dict(sorted(by_pair.items(), key=lambda kv: kv[1]["pnl"], reverse=True)),
         "pairs_tested": len(pairs),
         "pairs_traded": len(by_pair),
