@@ -67,11 +67,12 @@ PROXY = os.environ.get("QLAB_OKX_PROXY", "http://127.0.0.1:10808")
 
 
 def _ccxt_conf() -> dict:
+    """回测也走本地网关：直连 OKX 在代理被墙时会整个卡死，网关会重试并换节点。"""
     conf: dict = {"timeout": 60000, "enableRateLimit": True,
                   "options": {"fetchMarkets": {"types": ["spot", "swap"]},
                               "adjustForTimeDifference": False}}
-    if PROXY:
-        conf["httpsProxy"] = PROXY
+    gw = os.environ.get("QLAB_OKX_GATEWAY") or "http://127.0.0.1:8123"
+    conf["urls"] = {"api": {"rest": gw}}
     return conf
 
 

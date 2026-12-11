@@ -219,6 +219,7 @@ export type BotEvent = {
   profit_abs?: number | null
   profit_pct?: number | null
   reason?: string | null
+  side?: 'long' | 'short' | string
   strategy?: string
   pairs?: number
   mode?: string

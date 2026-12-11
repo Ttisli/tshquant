@@ -418,7 +418,9 @@ export default function Bot() {
               <tr key={i}>
                 <td>{e.ts ?? ''}</td>
                 <td className={e.type === 'open' ? 'num-pos' : 'num-neg'}>
-                  {e.type === 'open' ? '开仓买入' : '平仓卖出'}
+                  {e.type === 'open'
+                    ? (e.side === 'short' ? '开仓卖出' : '开仓买入')
+                    : (e.side === 'short' ? '平仓买入' : '平仓卖出')}
                 </td>
                 <td>{e.pair ?? '-'}</td>
                 <td>{e.price ?? '-'}</td>

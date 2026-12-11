@@ -46,9 +46,14 @@ d = json.loads(Path("/root/quant/qlab/backend/runtime/bot_desired.json").read_te
 m = ft_live.BotManager()
 if not m.running():
     keys = ft_live.load_keys({})
+    risk = d.get("risk") or {}
     m.start(strategy=d["strategy"], strategy_path=Path("/root/quant/private_strategies"),
             pairs=d["pairs"], stake=float(d["stake"]), max_open=int(d["max_open"]),
-            dry_run=bool(d["dry_run"]), keys=keys)
+            dry_run=bool(d["dry_run"]), keys=keys,
+            stoploss=float(risk.get("stoploss", 0.05)),
+            trailing=bool(risk.get("trailing", True)),
+            trailing_start=float(risk.get("trailing_start", 0.04)),
+            trailing_gap=float(risk.get("trailing_gap", 0.03)))
     print("supervise: 机器人已重新拉起", d["strategy"])
 PY
   fi

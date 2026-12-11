@@ -13,6 +13,7 @@ freqtrade 的资金费要靠本地 funding/mark 数据，我们没存那两类 K
 from __future__ import annotations
 
 import json
+import os
 import logging
 import time
 from pathlib import Path
@@ -92,8 +93,13 @@ def _funding_history(pair: str, start_ms: int = 0, end_ms: int = 0,
 
 
 def apply_costs(result: dict, *, slippage_bps: float = 1.0,
-                apply_funding: bool = True) -> dict:
-    """给回测结果补上资金费与滑点，返回汇总。不改 result['trades'] 之外的结构。"""
+                apply_funding: bool | None = None) -> dict:
+    """给回测结果补上资金费与滑点，返回汇总。
+
+    QLAB_BT_FUNDING=0 时跳过资金费（批量对比时省掉大量网络请求）。
+    """
+    if apply_funding is None:
+        apply_funding = os.environ.get("QLAB_BT_FUNDING", "1") != "0"
     trades = result.get("trades") or []
     if not trades:
         result["costs"] = {"funding_fee": 0.0, "slippage": 0.0, "net_pct_before": 0.0,
