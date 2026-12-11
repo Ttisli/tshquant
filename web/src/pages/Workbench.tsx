@@ -55,6 +55,8 @@ export default function Workbench() {
   const [liveProg, setLiveProg] = useState<{ pct: number; done: number; total: number } | null>(null)
   const [liveBatch, setLiveBatch] = useState<{ done: number; total: number } | null>(null)
   const [memPct, setMemPct] = useState<number | null>(null)
+  const [elapsed, setElapsed] = useState<number>(0)
+  const [eta, setEta] = useState<number | null>(null)
   const pickNow = useRef('')
 
   useEffect(() => {
@@ -186,6 +188,8 @@ export default function Workbench() {
         setLiveProg(r.progress ?? null)
         setLiveBatch(r.batch ?? null)
         setMemPct(typeof r.memory_pct === 'number' ? r.memory_pct : null)
+        setElapsed(Number(r.elapsed_s ?? 0))
+        setEta(r.eta_s == null ? null : Number(r.eta_s))
       } catch { /* 忽略单次失败 */ }
     }
     pull()
@@ -818,6 +822,8 @@ export default function Workbench() {
                         : liveProg ? '计算完成，正在汇总结果…'
                         : (liveBatch ? `第 ${liveBatch.done}/${liveBatch.total} 批 · 加载数据` : '启动中')}
                       {memPct !== null ? ` · 内存 ${memPct}%` : ''}
+                      {elapsed ? ` · 已用 ${Math.floor(elapsed / 60)}分${String(elapsed % 60).padStart(2, '0')}秒` : ''}
+                      {eta != null ? ` · 约剩 ${Math.max(0, Math.floor(eta / 60))}分` : ''}
                     </span>
                     <div className="bt-progress">
                       <i style={{ width: `${liveProg?.pct ?? 3}%` }} />

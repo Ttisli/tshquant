@@ -190,48 +190,6 @@ def mem_used_pct() -> float:
         return 0.0
 
 
-class _MemGuard:
-    """盯着子进程：内存到 85% 就 SIGSTOP 冻住，回落到 78% 再 SIGCONT。
-
-    这样宁可慢一点，也不会把机器打到 OOM 卡死。
-    """
-
-    def __init__(self, proc: subprocess.Popen) -> None:
-        self.proc = proc
-        self.paused = False
-        self.stop = threading.Event()
-        self.peak = 0.0
-        self.thread = threading.Thread(target=self._run, daemon=True)
-
-    def start(self) -> "_MemGuard":
-        self.thread.start()
-        return self
-
-    def _run(self) -> None:
-        while not self.stop.is_set():
-            pct = mem_used_pct()
-            self.peak = max(self.peak, pct)
-            try:
-                if not self.paused and pct >= MEM_LIMIT_PCT:
-                    self.proc.send_signal(signal.SIGSTOP)
-                    self.paused = True
-                    logging.getLogger("qlab.ft").warning("内存 %.0f%% 触及上限，暂停回测进程", pct)
-                elif self.paused and pct <= MEM_RESUME_PCT:
-                    self.proc.send_signal(signal.SIGCONT)
-                    self.paused = False
-                    logging.getLogger("qlab.ft").info("内存回落到 %.0f%%，继续回测", pct)
-            except Exception:
-                break
-            self.stop.wait(2.0)
-
-    def close(self) -> None:
-        self.stop.set()
-        if self.paused:
-            try:
-                self.proc.send_signal(signal.SIGCONT)
-            except Exception:
-                pass
-
 
 def max_concurrent_trades(trades: list[dict]) -> int:
     """同时持仓的峰值：开仓 +1、平仓 -1 扫一遍时间轴。"""
@@ -248,6 +206,47 @@ def max_concurrent_trades(trades: list[dict]) -> int:
         peak = max(peak, cur)
     return peak
 
+
+class _BatchTooHeavy(RuntimeError):
+    """单批内存超限，需要拆小重跑。"""
+
+
+class _MemGuard:
+    """盯着子进程内存：到硬顶直接终止，交给调度层换更小批次重跑。
+
+    为什么不用 SIGSTOP：暂停的进程照样占着内存，占用不会降，等于永久卡死。
+    """
+
+    HARD = float(os.environ.get("QLAB_BT_MEM_HARD", "90"))
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.proc = proc
+        self.stop = threading.Event()
+        self.peak = 0.0
+        self.killed = False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "_MemGuard":
+        self.thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self.stop.is_set():
+            pct = mem_used_pct()
+            self.peak = max(self.peak, pct)
+            if pct >= self.HARD:
+                self.killed = True
+                logging.getLogger("qlab.ft").warning(
+                    "内存 %.0f%% 超过硬顶 %.0f%%，终止本批回测，换小批次重跑", pct, self.HARD)
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+                return
+            self.stop.wait(2.0)
+
+    def close(self) -> None:
+        self.stop.set()
 
 
 def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
@@ -289,6 +288,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         Path(tmp_path / "user_data").mkdir(exist_ok=True)
         proc = None
         out_path = Path(log_path) if log_path else (tmp_path / "ft.log")
+        last_peak, last_killed = 0.0, False
         if log_path:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text("")            # 每次重跑都从空文件开始，前端好 tail
@@ -308,6 +308,8 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                     raise
                 finally:
                     guard.close()
+                    last_peak = guard.peak
+                    last_killed = guard.killed
             if control is not None:
                 control.register(None)
                 if control.should_cancel():
@@ -324,6 +326,8 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                 _t.sleep(3)
                 continue
             break
+        if last_killed and not results:
+            raise _BatchTooHeavy(f"内存超限，本批 {len(pairs)} 个币被杀掉")
         if not results:
             blob = out_path.read_text(errors="replace") if out_path.exists() else ""
             if "reload_markets" in blob or "RequestTimeout" in blob:
@@ -388,6 +392,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
             "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-20000:],
         }
         from . import costs
+        out["_peak_mem"] = last_peak
         return costs.apply_costs(out, apply_funding=include_funding)
 
 
@@ -404,50 +409,53 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
                             max_open=max_open, timeout=timeout, control=control, risk=risk,
                             log_path=log_path, tag=tag, include_funding=include_funding)
 
-    batches = [pairs[i:i + batch_size] for i in range(0, len(pairs), batch_size)]
     log = logging.getLogger("qlab.ft")
-    results: list[dict | None] = [None] * len(batches)
+    results: list[dict] = []
+    pending: list[list[str]] = [pairs[i:i + batch_size] for i in range(0, len(pairs), batch_size)]
+    # 先小后大：从 3 个币起步，内存富裕再放大，避免一上来就顶到硬顶
+    size = int(os.environ.get("QLAB_BT_BATCH_START", "3"))
+    pending = [pairs[i:i + size] for i in range(0, len(pairs), size)]
+    baseline = mem_used_pct()
 
-    def _one(idx: int, batch: list[str]) -> None:
-        log.info("分批回测 %s/%s：%s 个币（%s）", idx + 1, len(batches), len(batch), tag or "默认")
-        results[idx] = run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=batch,
-                                    timerange=timerange, stake=stake, wallet=wallet,
-                                    max_open=max_open, timeout=timeout, control=control,
-                                    risk=risk, log_path=log_path, tag=tag,
-                                    include_funding=include_funding)
-
-    log_path = log_path  # 每批共用同一个日志文件，前端只看一份
-    errors: list[BaseException] = []
-
-    def _worker(idx: int, batch: list[str]) -> None:
+    while pending:
+        if control is not None and control.should_cancel():
+            raise BacktestCanceled("已取消")
+        batch = pending.pop(0)
+        # 上一批还没回收干净时稍等，别把两批峰值叠起来
+        while mem_used_pct() >= 70:
+            time.sleep(2)
+        log.info("分批回测：%s 个币（剩余 %s 批）内存 %.0f%%", len(batch), len(pending), mem_used_pct())
         try:
-            _one(idx, batch)
-        except BaseException as exc:               # noqa: BLE001
-            errors.append(exc)
+            r = run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=batch,
+                             timerange=timerange, stake=stake, wallet=wallet,
+                             max_open=max_open, timeout=timeout, control=control,
+                             risk=risk, log_path=log_path, tag=tag,
+                             include_funding=include_funding)
+            results.append(r)
+            peak = float(r.pop("_peak_mem", 0) or 0)
+            grew = peak - baseline
+            # 峰值用掉一半以上的余量就维持，富余多再放大到 6
+            if grew > 45 and len(batch) > 1:
+                new_size = max(1, len(batch) - 1)
+            elif grew < 25 and len(batch) < 6:
+                new_size = len(batch) + 1
+            else:
+                new_size = len(batch)
+            if new_size != len(batch):
+                log.info("内存峰值 %.0f%%（基线 %.0f%%），下一批改为 %s 个币", peak, baseline, new_size)
+            # 把剩下的按新尺寸重切
+            flat = [p for b in pending for p in b]
+            pending = [flat[i:i + new_size] for i in range(0, len(flat), new_size)]
+        except _BatchTooHeavy:
+            if len(batch) == 1:
+                raise RuntimeError("单个币回测也超过内存上限，先检查机器负载")
+            half = max(1, len(batch) // 2)
+            pending.insert(0, batch[half:])
+            pending.insert(0, batch[:half])
+            log.warning("本批 %s 个币内存超限，拆成 %s+%s 重跑", len(batch), len(batch[:half]), len(batch[half:]))
 
-    # 并发跑，但先把内存占用压到阈值以下；单批太大就退化成串行
-    from concurrent.futures import ThreadPoolExecutor
-    # 并发看总内存：3.6G 的机器两批就会顶到 82%，只跑串行；8G 以上才开两路
-    total_gb = 0.0
-    try:
-        for line in open("/proc/meminfo"):
-            if line.startswith("MemTotal:"):
-                total_gb = float(line.split()[1]) / 1024 / 1024
-                break
-    except Exception:
-        pass
-    workers = 2 if total_gb >= 8 and mem_used_pct() < 45 else 1
-    log.info("分批回测启动：%s 批，并发 %s，内存 %.0f%%", len(batches), workers, mem_used_pct())
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for i, b in enumerate(batches):
-            if control is not None and control.should_cancel():
-                raise BacktestCanceled("已取消")
-            while mem_used_pct() >= MEM_LIMIT_PCT:      # 排队前先等内存回落
-                time.sleep(2)
-            pool.submit(_worker, i, b)
-    if errors:
-        raise errors[0]
-    results = [r for r in results if r]
+    if not results:
+        raise RuntimeError("回测没有产出结果")
     trades = [t for r in results for t in r["trades"]]
     merged_curve = _equity_from_trades(trades, wallet)
     by_pair: dict[str, dict] = {}
@@ -471,7 +479,7 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
             "max_drawdown_pct": dd,
             "win_rate": round(len(wins) / len(trades) * 100, 2) if trades else 0.0,
             "profit_factor": round(pf, 3),
-            "batches": len(batches),
+            "batches": len(results),
             "note": "分批执行后合并；回撤取各批最大值，属保守估计",
         },
         "equity": merged_curve,
@@ -483,8 +491,8 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
         "pairs_traded": len(by_pair),
         "batch_summaries": [r["summary"] for r in results],
         "log": "\n\n".join(
-            f"===== 第 {i} 批（{len(b)} 个币）=====\n{(r.get('log') or '').strip()}"
-            for i, (b, r) in enumerate(zip(batches, results), 1)
+            f"===== 第 {i} 批 ===" + "\n" + (r.get('log') or '').strip()
+            for i, r in enumerate(results, 1)
         )[-60000:],
         "stake": stake,
         "wallet": wallet,

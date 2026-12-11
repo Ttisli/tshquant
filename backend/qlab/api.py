@@ -965,7 +965,8 @@ def _run_job(job_id: str, req: BacktestRequest, user: str) -> None:
     if not job0 or job0.get("status") == "canceled":
         return
     control = ft_backend.BacktestControl()
-    JOBS[job_id].update({"status": "running", "control": control, "paused": False})
+    JOBS[job_id].update({"status": "running", "control": control, "paused": False,
+                         "started": time.time()})
     try:
         result = _freqtrade_backtest(req, user, control=control,
                                      log_path=Path(JOBS[job_id].get("log_path") or ""),
@@ -1255,9 +1256,16 @@ def backtest_job_log(job_id: str, user: str = Depends(current_user), tail: int =
         if m:
             batch = {"done": int(m.group(1)), "total": int(m.group(2))}
             break
+    started = float(job.get("started") or job.get("created") or 0)
+    elapsed = int(time.time() - started) if started else 0
+    eta = None
+    if progress and progress.get("pct") and elapsed:
+        pct = progress["pct"] / 100
+        if 0 < pct < 1:
+            eta = int(elapsed / pct - elapsed)
     return {"job_id": job_id, "status": job.get("status"), "progress": progress,
             "batch": batch, "memory_pct": round(ft_backend.mem_used_pct(), 1),
-            "lines": chunks[-tail:]}
+            "elapsed_s": elapsed, "eta_s": eta, "lines": chunks[-tail:]}
 
 
 @app.get("/api/backtest/jobs/{job_id}")
