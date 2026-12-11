@@ -235,7 +235,8 @@ class _MemGuard:
 def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                  stake: float, wallet: float, max_open: int, timeout: int = 900,
                  control: BacktestControl | None = None, risk: dict | None = None,
-                 log_path: Path | None = None, tag: str = "") -> dict:
+                 log_path: Path | None = None, tag: str = "",
+                 include_funding: bool = False) -> dict:
     strategy_dir = Path(strategy_dir)
     if not (strategy_dir / f"{strategy}.py").exists():
         raise FileNotFoundError(f"策略文件不存在：{strategy_dir / (strategy + '.py')}")
@@ -366,20 +367,21 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
             "log": (out_path.read_text(errors="replace") if out_path.exists() else "")[-20000:],
         }
         from . import costs
-        return costs.apply_costs(out)
+        return costs.apply_costs(out, apply_funding=include_funding)
 
 
 def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str], timerange: str,
                          stake: float, wallet: float, max_open: int, batch_size: int = 6,
                          timeout: int = 900, control: BacktestControl | None = None,
                          risk: dict | None = None,
-                         log_path: Path | None = None, tag: str = "") -> dict:
+                         log_path: Path | None = None, tag: str = "",
+                         include_funding: bool = False) -> dict:
     """分批跑同一策略，再把结果合并，避免一次性加载全部币导致内存打爆。"""
     if len(pairs) <= batch_size:
         return run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=pairs,
                             timerange=timerange, stake=stake, wallet=wallet,
                             max_open=max_open, timeout=timeout, control=control, risk=risk,
-                            log_path=log_path, tag=tag)
+                            log_path=log_path, tag=tag, include_funding=include_funding)
 
     batches = [pairs[i:i + batch_size] for i in range(0, len(pairs), batch_size)]
     log = logging.getLogger("qlab.ft")
@@ -390,7 +392,8 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
         results[idx] = run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=batch,
                                     timerange=timerange, stake=stake, wallet=wallet,
                                     max_open=max_open, timeout=timeout, control=control,
-                                    risk=risk, log_path=log_path, tag=tag)
+                                    risk=risk, log_path=log_path, tag=tag,
+                                    include_funding=include_funding)
 
     log_path = log_path  # 每批共用同一个日志文件，前端只看一份
     errors: list[BaseException] = []
@@ -465,7 +468,7 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
         "wallet": wallet,
     }
     from . import costs
-    return costs.apply_costs(merged)
+    return costs.apply_costs(merged, apply_funding=include_funding)
 
 
 def _read_wallet_curve(zip_path: Path) -> list[dict]:

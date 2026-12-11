@@ -354,6 +354,7 @@ class BacktestRequest(BaseModel):
     tp0: float | None = None
     tp30: float | None = None
     tp60: float | None = None
+    include_funding: bool = False      # 资金费默认不算：翻页太慢，且本策略几乎不触发结算
 
 
 
@@ -1303,6 +1304,7 @@ def _freqtrade_backtest(req: BacktestRequest, user: str,
             pairs=pairs,
             risk=risk,
             log_path=log_path, tag=tag,
+            include_funding=bool(req.include_funding),
             timerange=timerange,
             stake=req.stake or req.margin_per_trade or settings.margin_per_trade,
             wallet=req.wallet or settings.equity_usdt,

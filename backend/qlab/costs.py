@@ -99,7 +99,9 @@ def apply_costs(result: dict, *, slippage_bps: float = 1.0,
     QLAB_BT_FUNDING=0 时跳过资金费（批量对比时省掉大量网络请求）。
     """
     if apply_funding is None:
-        apply_funding = os.environ.get("QLAB_BT_FUNDING", "1") != "0"
+        # 默认不算资金费：这套策略持仓几十分钟，几乎碰不到 8 小时结算点，
+        # 而翻页拉两年费率要几百次请求，会把「汇总结果」卡住好几分钟。
+        apply_funding = os.environ.get("QLAB_BT_FUNDING", "0") != "0"
     trades = result.get("trades") or []
     if not trades:
         result["costs"] = {"funding_fee": 0.0, "slippage": 0.0, "net_pct_before": 0.0,
