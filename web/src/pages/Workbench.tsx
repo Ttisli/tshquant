@@ -661,7 +661,9 @@ export default function Workbench() {
                   ['实际最大持仓', (rc?.max_concurrent ?? r?.max_concurrent) != null
                     ? `${rc?.max_concurrent ?? r.max_concurrent} 笔${(r as any)?.summary?.batches > 1 ? '（单批峰值）' : ''}`
                     : '—', ''],
-                  ['止损', rc?.stoploss_pct != null ? `${rc.stoploss_pct}%（约价格 ${(rc.stoploss_pct / 5).toFixed(1)}%）` : '—', 'up'],
+                  ['止损', rc?.stoploss_pct != null
+                    ? <>{rc.stoploss_pct}%<small className="metric-sub">≈价格 {(rc.stoploss_pct / 5).toFixed(1)}%</small></>
+                    : '—', 'up'],
                   ['止盈 ≤30分', rc?.tp0_pct != null ? `${rc.tp0_pct}%` : '—', 'pnl'],
                   ['止盈 30-60分', rc?.tp30_pct != null ? `${rc.tp30_pct}%` : '—', 'pnl'],
                   ['止盈 60分以上', rc?.tp60_pct != null ? `${rc.tp60_pct}%` : '—', 'pnl'],
@@ -691,8 +693,9 @@ export default function Workbench() {
                 ].map(([label, value, tone]) => (
                   <div className={`jq-metric ${tone === 'small' ? 'sm' : ''}`} key={String(label)}>
                     <span>{label}</span>
-                    <b className={tone === 'pnl' ? (String(value).startsWith('-') ? 'num-neg' : 'num-pos')
-                      : tone === 'up' ? 'num-neg' : ''}>{String(value)}</b>
+                    <b className={tone === 'pnl'
+                      ? (typeof value === 'string' && value.startsWith('-') ? 'num-neg' : 'num-pos')
+                      : tone === 'up' ? 'num-neg' : ''}>{value as React.ReactNode}</b>
                   </div>
                 ))}
               </div>

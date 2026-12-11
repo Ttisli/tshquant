@@ -612,3 +612,14 @@ button.backtest-pill:hover { background: #ffeacf; }
 /* 回测进度条 */
 .bt-progress { flex: 1; min-width: 120px; height: 6px; border-radius: 3px; background: #eef1f5; overflow: hidden; }
 .bt-progress > i { display: block; height: 100%; background: #1a6fe0; transition: width .4s ease; }
+
+/* 手机端：覆盖后面那段桌面栅格，工作台必须单列 */
+@media (max-width: 760px) {
+  .jq-body { grid-template-columns: 1fr; }
+  .jq-side { flex-direction: row; }
+  .jq-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .jq-metric { padding: 10px 12px; }
+  .jq-metric span { font-size: 11.5px; line-height: 1.3; }
+  .jq-metric b { font-size: 15px; line-height: 1.35; word-break: keep-all; }
+  .metric-sub { display: block; margin-top: 2px; font-size: 10.5px; font-weight: 400; color: #98a2b3; }
+}
