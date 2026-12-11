@@ -658,7 +658,9 @@ export default function Workbench() {
               <div className="jq-metrics">
                 {[
                   ['最多持仓', rc?.max_open != null ? `${rc.max_open} 笔` : '—', ''],
-                  ['实际最大持仓', rc?.max_concurrent != null ? `${rc.max_concurrent} 笔` : (r?.max_concurrent != null ? `${r.max_concurrent} 笔` : '—'), ''],
+                  ['实际最大持仓', (rc?.max_concurrent ?? r?.max_concurrent) != null
+                    ? `${rc?.max_concurrent ?? r.max_concurrent} 笔${(r as any)?.summary?.batches > 1 ? '（单批峰值）' : ''}`
+                    : '—', ''],
                   ['止损', rc?.stoploss_pct != null ? `${rc.stoploss_pct}%（约价格 ${(rc.stoploss_pct / 5).toFixed(1)}%）` : '—', 'up'],
                   ['止盈 ≤30分', rc?.tp0_pct != null ? `${rc.tp0_pct}%` : '—', 'pnl'],
                   ['止盈 30-60分', rc?.tp30_pct != null ? `${rc.tp30_pct}%` : '—', 'pnl'],
@@ -862,6 +864,17 @@ function fmtTs(ms: any, fallback?: string): string {
   return '—'
 }
 
+
+/** 价格按量级给精度：PEPE 这种 3.6e-6 用两位小数就成了 0.00 */
+function fmtPrice(v: any): string {
+  const n = Number(v)
+  if (!isFinite(n)) return '—'
+  if (n >= 1000) return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  if (n >= 1) return n.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
+  if (n >= 0.01) return n.toFixed(5).replace(/0+$/, '').replace(/\.$/, '')
+  return n.toPrecision(4).replace(/0+$/, '')
+}
+
 function TradeRow({ t }: { t: any }) {
   const pnl = Number(t.pnl ?? 0)
   return (
@@ -870,8 +883,8 @@ function TradeRow({ t }: { t: any }) {
       <td>{fmtTs(t.exit_ts, t.exit_date)}</td>
       <td>{String(t.pair).replace(':USDT', '')}</td>
       <td>{t.side === 'short' ? '卖' : '买'}</td>
-      <td>{Number(t.entry_price).toFixed(2)}</td>
-      <td>{Number(t.exit_price).toFixed(2)}</td>
+      <td>{fmtPrice(t.entry_price)}</td>
+      <td>{fmtPrice(t.exit_price)}</td>
       <td className={pnl >= 0 ? 'num-pos' : 'num-neg'}>{pnl.toFixed(2)}</td>
       <td>{t.reason}</td>
     </tr>

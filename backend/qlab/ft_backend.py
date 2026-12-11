@@ -456,6 +456,11 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
 
     if not results:
         raise RuntimeError("回测没有产出结果")
+    # 各批是独立本金跑同一段时间，跨批合并的「同时持仓」会虚高，
+    # 所以实际最大持仓取各批峰值的最大值，另外留一个合并值备查。
+    batch_peaks = [int(r.get("max_concurrent") or 0) for r in results]
+    merged_peak = max_concurrent_trades(
+        [t for r in results for t in (r.get("trades") or [])])
     trades = [t for r in results for t in r["trades"]]
     merged_curve = _equity_from_trades(trades, wallet)
     by_pair: dict[str, dict] = {}
@@ -485,7 +490,8 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
         "equity": merged_curve,
         "metrics": quant_metrics(merged_curve, trades, wallet, *_range_ms(timerange)),
         "trades": sorted(trades, key=lambda x: int(x.get("entry_ts") or x.get("exit_ts") or 0)),
-        "max_concurrent": max_concurrent_trades(trades),
+        "max_concurrent": max(batch_peaks) if batch_peaks else 0,
+        "max_concurrent_merged": merged_peak,
         "by_pair": dict(sorted(by_pair.items(), key=lambda kv: kv[1]["pnl"], reverse=True)),
         "pairs_tested": len(pairs),
         "pairs_traded": len(by_pair),
