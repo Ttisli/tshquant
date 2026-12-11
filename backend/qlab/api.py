@@ -22,7 +22,7 @@ from .auth import UserStore, current_user
 from .config import get_settings
 from .data import load_local
 from .logs import ring, setup_logging
-from .datasets import BAR_MS, download as download_dataset, find_gaps, load_existing
+from .datasets import normalize_pair, BAR_MS, download as download_dataset, find_gaps, load_existing
 from .live import fetch_candles as live_candles
 from . import ft_backend
 from . import ft_live
@@ -636,6 +636,8 @@ def _run_download(job_id: str, req: DownloadRequest, user: str) -> None:
     step = BAR_MS.get(req.bar, 300_000)
     job["expected_per_pair"] = max(0, (e_ms - s_ms) // step)
     try:
+        # 手输的 OKB/USDT 一律按永续处理，别写到现货目录去
+        req.pairs = [normalize_pair(p) for p in req.pairs]
         for i, pair in enumerate(req.pairs, 1):
             # 这一对到底要补多少根：先扫本地缺口，界面上的进度才有意义
             try:

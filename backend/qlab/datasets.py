@@ -20,6 +20,23 @@ def is_swap(pair: str) -> bool:
     return ":" in pair
 
 
+
+def normalize_pair(pair: str) -> str:
+    """把各种写法统一成永续：OKB/USDT、OKB-USDT、OKB-USDT-SWAP → OKB/USDT:USDT。
+
+    用户手输时经常只写 OKB/USDT，落到现货目录，回测（读 futures）就看不到这个币。
+    默认按永续处理，避免同一个币出现两份互不相认的数据。
+    """
+    p = (pair or "").strip().upper().replace("-", "/")
+    p = p.replace("/SWAP", "")
+    if p.endswith(":USDT"):
+        return p
+    if p.count("/") == 1:
+        return f"{p}:USDT"
+    return pair
+
+
+
 def stem_of(pair: str) -> str:
     return pair.replace("/", "_").replace(":", "_")
 
@@ -27,6 +44,7 @@ def stem_of(pair: str) -> str:
 def target_path(data_dir: Path, pair: str, bar: str = "5m") -> Path:
     """永续：data/futures/BTC_USDT_USDT-5m-futures.feather（freqtrade 直接可读）
     现货：data/BTC_USDT-5m.feather"""
+    pair = normalize_pair(pair)
     stem = stem_of(pair)
     if is_swap(pair):
         return Path(data_dir) / "futures" / f"{stem}-{bar}-futures.feather"
