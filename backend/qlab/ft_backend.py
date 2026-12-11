@@ -9,6 +9,7 @@ import signal
 import logging
 import os
 import subprocess
+import sys
 import threading
 import time
 import tempfile
@@ -251,10 +252,12 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         cfg_path = tmp_path / "config.json"
         _write_config(cfg_path, pairs=pairs, stake=stake, wallet=wallet, max_open=max_open,
                       risk=risk)
-        env = {**os.environ, "HTTPS_PROXY": os.environ.get("HTTPS_PROXY", "http://127.0.0.1:10808"),
-               "HTTP_PROXY": os.environ.get("HTTP_PROXY", "http://127.0.0.1:10808")}
+        env = {**os.environ,
+               "PYTHONPATH": str(Path(__file__).resolve().parent.parent) +
+               (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+        # 走 qlab.ft_runner：和实盘同一套日志过滤，白名单外的杠杆噪音不再刷屏
         cmd = [
-            FREQTRADE_BIN, "backtesting",
+            sys.executable, "-m", "qlab.ft_runner", "backtesting",
             "-c", str(cfg_path),
             "--strategy-path", str(strategy_dir),
             "--strategy", strategy,
@@ -400,8 +403,16 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
 
     # 并发跑，但先把内存占用压到阈值以下；单批太大就退化成串行
     from concurrent.futures import ThreadPoolExecutor
-    # 只有内存宽裕时才并发；这台 3.6G 的机器上两批 6 个币就会顶到 85%
-    workers = 2 if mem_used_pct() < 45 else 1
+    # 并发看总内存：3.6G 的机器两批就会顶到 82%，只跑串行；8G 以上才开两路
+    total_gb = 0.0
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemTotal:"):
+                total_gb = float(line.split()[1]) / 1024 / 1024
+                break
+    except Exception:
+        pass
+    workers = 2 if total_gb >= 8 and mem_used_pct() < 45 else 1
     log.info("分批回测启动：%s 批，并发 %s，内存 %.0f%%", len(batches), workers, mem_used_pct())
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for i, b in enumerate(batches):
