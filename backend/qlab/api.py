@@ -350,6 +350,9 @@ class BacktestRequest(BaseModel):
     trailing: bool | None = None
     trailing_start: float | None = None
     trailing_gap: float | None = None
+    tp0: float | None = None
+    tp30: float | None = None
+    tp60: float | None = None
 
 
 
@@ -713,6 +716,9 @@ class BotStartRequest(BaseModel):
     trailing: bool | None = None
     trailing_start: float | None = None
     trailing_gap: float | None = None
+    tp0: float | None = None
+    tp30: float | None = None
+    tp60: float | None = None
     force_entry: bool = False
 
 
@@ -844,6 +850,9 @@ def bot_start(req: BotStartRequest, user: str = Depends(current_user)) -> dict:
                                else settings.trailing_start),
             "trailing_gap": (req.trailing_gap if req.trailing_gap is not None
                              else settings.trailing_gap),
+            "tp0": req.tp0 if req.tp0 is not None else settings.take_profit_0,
+            "tp30": req.tp30 if req.tp30 is not None else settings.take_profit_30,
+            "tp60": req.tp60 if req.tp60 is not None else settings.take_profit_60,
         }
         app.state.runtime.update(risk)      # 记住这次用的值，下次打开页面显示的就是它
         info = app.state.bot.start(strategy=req.strategy,
@@ -1238,6 +1247,9 @@ def _freqtrade_backtest(req: BacktestRequest, user: str,
                                else settings.trailing_start),
             "trailing_gap": (req.trailing_gap if req.trailing_gap is not None
                              else settings.trailing_gap),
+            "tp0": req.tp0 if req.tp0 is not None else settings.take_profit_0,
+            "tp30": req.tp30 if req.tp30 is not None else settings.take_profit_30,
+            "tp60": req.tp60 if req.tp60 is not None else settings.take_profit_60,
         }
         return ft_backend.run_backtest_batched(
             strategy=req.strategy,

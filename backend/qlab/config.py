@@ -27,13 +27,17 @@ class Settings(BaseSettings):
     leverage: float = 5.0
     max_open_trades: int = 10
     fee_rate: float = 0.0005
-    stoploss: float = 0.05
+    stoploss: float = 0.10
 
     # 策略参数
     timeframe: str = "5m"
     trend_ema: int = 200
     trailing_start: float = 0.04
     trailing_gap: float = 0.03
+    # 止盈：按保证金算，三档时间（0/30/60 分钟）对应策略 minimal_roi
+    take_profit_0: float = 0.04
+    take_profit_30: float = 0.02
+    take_profit_60: float = 0.01
 
     # 钉钉告警 / 实时面板（在网页「设置」里改，服务每轮重新读）
     alert_enabled: bool = True

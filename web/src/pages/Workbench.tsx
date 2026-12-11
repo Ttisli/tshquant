@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { FtStrategy, HistoryItem, api } from '../api'
+import { FtStrategy, HistoryItem, api, request } from '../api'
 import { JobRef, lastJobId, publishJob, subscribeJob } from '../jobSync'
 
 type Job = { id: string; status: string; paused?: boolean; queue_ahead?: number; result?: any; error?: string; created: number }
@@ -38,6 +38,10 @@ export default function Workbench() {
   const [wallet, setWallet] = useState<number>(savedParams.wallet ?? 1000)
   const [stake, setStake] = useState<number>(savedParams.stake ?? 150)
   const [maxOpen, setMaxOpen] = useState(10)
+  const [stoploss, setStoploss] = useState(10)     // 保证金百分比
+  const [tp0, setTp0] = useState(4)
+  const [tp30, setTp30] = useState(2)
+  const [tp60, setTp60] = useState(1)
   const [job, setJob] = useState<Job | null>(null)
   const [adopted, setAdopted] = useState<any>(null)   // 从别处同步过来的任务参数
   const [section, setSection] = useState<Section>('overview')
@@ -68,6 +72,12 @@ export default function Workbench() {
       } else if (list.length) setCurrent(list[0].class)
     }).catch(() => undefined)
     api.pairs().then((r) => { setPairs(r.swap); setSelected(r.swap) }).catch(() => undefined)
+    request<any>('/api/config').then((c) => {
+      if (typeof c.stoploss === 'number') setStoploss(Math.round(c.stoploss * 1000) / 10)
+      if (typeof c.take_profit_0 === 'number') setTp0(Math.round(c.take_profit_0 * 1000) / 10)
+      if (typeof c.take_profit_30 === 'number') setTp30(Math.round(c.take_profit_30 * 1000) / 10)
+      if (typeof c.take_profit_60 === 'number') setTp60(Math.round(c.take_profit_60 * 1000) / 10)
+    }).catch(() => undefined)
     adoptJob()
     api.backtestHistory().then(setHistory).catch(() => undefined)
   }, [])
@@ -362,6 +372,7 @@ export default function Workbench() {
       const j = await api.createBacktestJob({
         engine: 'freqtrade', strategy: current, scope,
         pairs: selected, start, end, stake, wallet, max_open: maxOpen,
+        stoploss: stoploss / 100, tp0: tp0 / 100, tp30: tp30 / 100, tp60: tp60 / 100,
         // 止损与移动止盈不传，后端取运行配置——和实盘跑的是同一份
       })
       const ref: JobRef = {
@@ -439,6 +450,26 @@ export default function Workbench() {
           <label>最多持仓
             <input className="num" type="number" min={1} max={30} value={maxOpen}
               onChange={(e) => setMaxOpen(Number(e.target.value))} style={{ width: 64 }} />
+          </label>
+          <label title="按保证金算，10% 配 5 倍杠杆等于价格反向 2%">
+            止损
+            <input className="num" type="number" min={1} step={1} value={stoploss}
+              onChange={(e) => setStoploss(Number(e.target.value))} style={{ width: 62 }} />%
+          </label>
+          <label title="0 到 30 分钟内达到即可止盈">
+            止盈≤30分
+            <input className="num" type="number" min={0.5} step={0.5} value={tp0}
+              onChange={(e) => setTp0(Number(e.target.value))} style={{ width: 62 }} />%
+          </label>
+          <label title="30 到 60 分钟这一档">
+            30-60分
+            <input className="num" type="number" min={0.5} step={0.5} value={tp30}
+              onChange={(e) => setTp30(Number(e.target.value))} style={{ width: 62 }} />%
+          </label>
+          <label title="超过 60 分钟仍持仓的止盈线">
+            60分以上
+            <input className="num" type="number" min={0.5} step={0.5} value={tp60}
+              onChange={(e) => setTp60(Number(e.target.value))} style={{ width: 62 }} />%
           </label>
         </span>
         <span className="jq-sep" />

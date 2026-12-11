@@ -271,6 +271,9 @@ export const botApi = {
     trailing?: boolean
     trailing_start?: number
     trailing_gap?: number
+    tp0?: number
+    tp30?: number
+    tp60?: number
   }) => request<Record<string, any>>('/api/bot/start', { method: 'POST', body: JSON.stringify(body) }),
   stop: () => request<Record<string, any>>('/api/bot/stop', { method: 'POST' }),
   logPage: (page: number, size = 200) =>

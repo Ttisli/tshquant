@@ -36,6 +36,9 @@ export default function Bot() {
   const [trailing, setTrailing] = useState(true)
   const [trailStart, setTrailStart] = useState(4)
   const [trailGap, setTrailGap] = useState(3)
+  const [tp0, setTp0] = useState(4)
+  const [tp30, setTp30] = useState(2)
+  const [tp60, setTp60] = useState(1)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [screening, setScreening] = useState(false)
@@ -108,6 +111,9 @@ export default function Bot() {
       if (typeof risk.trailing === 'boolean') setTrailing(risk.trailing)
       if (typeof risk.trailing_start === 'number') setTrailStart(Math.round(risk.trailing_start * 1000) / 10)
       if (typeof risk.trailing_gap === 'number') setTrailGap(Math.round(risk.trailing_gap * 1000) / 10)
+      if (typeof risk.tp0 === 'number') setTp0(Math.round(risk.tp0 * 1000) / 10)
+      if (typeof risk.tp30 === 'number') setTp30(Math.round(risk.tp30 * 1000) / 10)
+      if (typeof risk.tp60 === 'number') setTp60(Math.round(risk.tp60 * 1000) / 10)
     }
     if (typeof info.max_open === 'number') setMaxOpen(info.max_open)
     if (typeof info.dry_run === 'boolean') setDryRun(info.dry_run)
@@ -130,7 +136,8 @@ export default function Bot() {
       await botApi.start({ strategy, scope: chosen?.scope ?? 'private', pairs: picked,
         stake, max_open: maxOpen, dry_run: dryRun,
         stoploss: Math.abs(stoploss) / 100, trailing,
-        trailing_start: Math.abs(trailStart) / 100, trailing_gap: Math.abs(trailGap) / 100 })
+        trailing_start: Math.abs(trailStart) / 100, trailing_gap: Math.abs(trailGap) / 100,
+        tp0: Math.abs(tp0) / 100, tp30: Math.abs(tp30) / 100, tp60: Math.abs(tp60) / 100 })
       setMsg(`已启动 ${strategy}（${dryRun ? '本地试跑' : 'OKX 模拟盘实单'}），启动要约 1 分钟`)
       setSnap(await botApi.status())
     } catch (e) {
@@ -333,6 +340,24 @@ export default function Bot() {
             <input type="number" value={trailGap} min={0.5} step={0.5} style={{ width: 58 }}
               onChange={(e) => setTrailGap(Number(e.target.value))} disabled={running || !trailing} />
             <span className="unit">%回撤</span>
+          </label>
+          <label title="按保证金算，0 到 30 分钟内达到这个收益就止盈">
+            止盈≤30分
+            <input type="number" value={tp0} min={0.5} step={0.5} style={{ width: 62 }}
+              onChange={(e) => setTp0(Number(e.target.value))} disabled={running} />
+            <span className="unit">%</span>
+          </label>
+          <label title="30 到 60 分钟这一档">
+            30-60分
+            <input type="number" value={tp30} min={0.5} step={0.5} style={{ width: 62 }}
+              onChange={(e) => setTp30(Number(e.target.value))} disabled={running} />
+            <span className="unit">%</span>
+          </label>
+          <label title="超过 60 分钟仍持仓的止盈线">
+            60分以上
+            <input type="number" value={tp60} min={0.5} step={0.5} style={{ width: 62 }}
+              onChange={(e) => setTp60(Number(e.target.value))} disabled={running} />
+            <span className="unit">%</span>
           </label>
           <label>
             <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} disabled={running} />

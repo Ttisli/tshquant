@@ -187,7 +187,8 @@ def inherited_keys() -> dict:
 def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool,
                  keys: tuple[str, str, str], timeframe: str = "5m",
                  stoploss: float = 0.05, trailing: bool = True,
-                 trailing_start: float = 0.04, trailing_gap: float = 0.03) -> Path:
+                 trailing_start: float = 0.04, trailing_gap: float = 0.03,
+                 tp0: float = 0.04, tp30: float = 0.02, tp60: float = 0.01) -> Path:
     """把网页上的风控参数写进 freqtrade 配置。
 
     freqtrade 里同名的配置项会盖掉策略属性，所以网页填的就是实际执行的：
@@ -237,6 +238,8 @@ def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool
         },
         # ---- 风控：与网页一致，且止损单真正挂在交易所侧，进程挂了也保护 ----
         "stoploss": -abs(stoploss),
+        # 止盈三档，和策略里的 minimal_roi 同结构：分钟数 → 需要的收益
+        "minimal_roi": {"0": abs(tp0), "30": abs(tp30), "60": abs(tp60)},
         "trailing_stop": bool(trailing),
         "trailing_stop_positive": abs(trailing_gap),
         "trailing_stop_positive_offset": abs(trailing_start),
@@ -448,6 +451,7 @@ class BotManager:
               max_open: int, dry_run: bool, keys: tuple[str, str, str],
               stoploss: float = 0.05, trailing: bool = True,
               trailing_start: float = 0.04, trailing_gap: float = 0.03,
+              tp0: float = 0.04, tp30: float = 0.02, tp60: float = 0.01,
               force_entry: bool = False) -> dict:
         with self.lock:
             if self.proc and self.proc.poll() is None:
@@ -463,7 +467,8 @@ class BotManager:
                 log.warning("本地网关没起来，退回直连 OKX（并发高时可能报 ExchangeNotAvailable）")
             FORCE_ENTRY[0] = bool(force_entry)
             risk = {"stoploss": abs(stoploss), "trailing": bool(trailing),
-                    "trailing_start": abs(trailing_start), "trailing_gap": abs(trailing_gap)}
+                    "trailing_start": abs(trailing_start), "trailing_gap": abs(trailing_gap),
+                    "tp0": abs(tp0), "tp30": abs(tp30), "tp60": abs(tp60)}
             cfg = write_config(pairs=pairs, stake=stake, max_open=max_open,
                                dry_run=dry_run, keys=keys, **risk)
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)

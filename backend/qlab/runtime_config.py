@@ -8,7 +8,9 @@ SECRET_KEYS = {"okx_api_key", "okx_api_secret", "okx_api_passphrase"}
 
 EDITABLE = [
     "mode", "equity_usdt", "margin_per_trade", "leverage", "max_open_trades",
-    "stoploss", "trailing_start", "trailing_gap", "trend_ema", "poll_seconds",
+    "stoploss", "trailing_start", "trailing_gap",
+    "take_profit_0", "take_profit_30", "take_profit_60",
+    "trend_ema", "poll_seconds",
     "okx_demo", "okx_proxy", "okx_api_key", "okx_api_secret", "okx_api_passphrase",
     "alert_enabled", "alert_to", "alert_user_id", "alert_robot_code", "alert_card_group",
     "alert_digest_min", "alert_zero_hours", "alert_text_digest",

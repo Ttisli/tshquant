@@ -53,7 +53,9 @@ if not m.running():
             stoploss=float(risk.get("stoploss", 0.05)),
             trailing=bool(risk.get("trailing", True)),
             trailing_start=float(risk.get("trailing_start", 0.04)),
-            trailing_gap=float(risk.get("trailing_gap", 0.03)))
+            trailing_gap=float(risk.get("trailing_gap", 0.03)),
+            tp0=float(risk.get("tp0", 0.04)), tp30=float(risk.get("tp30", 0.02)),
+            tp60=float(risk.get("tp60", 0.01)))
     print("supervise: 机器人已重新拉起", d["strategy"])
 PY
   fi
