@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, field_validator, Field
 
 from .auth import UserStore, current_user
 from .config import get_settings
@@ -354,7 +354,23 @@ class BacktestRequest(BaseModel):
     tp0: float | None = None
     tp30: float | None = None
     tp60: float | None = None
-    include_funding: bool = False      # 资金费默认不算：翻页太慢，且本策略几乎不触发结算
+    stake_mode: str = "fixed"      # fixed 固定金额 / percent 按本金百分比
+    stake_pct: float = 10.0
+    include_funding: bool = False
+
+    @field_validator("stake_mode")
+    @classmethod
+    def _mode_ok(cls, v: str) -> str:
+        if v not in ("fixed", "percent"):
+            raise ValueError("stake_mode 只能是 fixed 或 percent")
+        return v
+
+    @field_validator("stake_pct")
+    @classmethod
+    def _pct_ok(cls, v: float) -> float:
+        if not (0 < v <= 100):
+            raise ValueError("每笔百分比要在 0 到 100 之间")
+        return v      # 资金费默认不算：翻页太慢，且本策略几乎不触发结算
 
 
 
@@ -723,6 +739,8 @@ class BotStartRequest(BaseModel):
     tp0: float | None = None
     tp30: float | None = None
     tp60: float | None = None
+    stake_mode: str = "fixed"      # fixed 固定金额 / percent 按本金百分比
+    stake_pct: float = 10.0
     force_entry: bool = False
 
 
@@ -863,6 +881,7 @@ def bot_start(req: BotStartRequest, user: str = Depends(current_user)) -> dict:
                                    strategy_path=_bot_strategy_dir(req.scope, user),
                                    pairs=pairs, stake=req.stake, max_open=req.max_open,
                                    dry_run=req.dry_run, keys=keys,
+                                   stake_mode=req.stake_mode, stake_pct=req.stake_pct,
                                    force_entry=req.force_entry, **risk)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -1336,11 +1355,14 @@ def _freqtrade_backtest(req: BacktestRequest, user: str,
             wallet=req.wallet or settings.equity_usdt,
             max_open=req.max_open or settings.max_open_trades,
             control=control,
+            stake_mode=req.stake_mode, stake_pct=req.stake_pct,
         )
         # 把这次用的风控与持仓上限一起返回，收益概述里直接展示，不用再猜
         result["run_config"] = {
             "max_open": int(req.max_open or settings.max_open_trades),
             "max_concurrent": result.get("max_concurrent"),
+            "stake_mode": req.stake_mode,
+            "stake_pct": round(float(req.stake_pct), 2),
             "stoploss_pct": round(float(risk["stoploss"]) * 100, 2),
             "trailing": bool(risk["trailing"]),
             "trailing_start_pct": round(float(risk["trailing_start"]) * 100, 2),

@@ -81,13 +81,15 @@ def _ccxt_conf() -> dict:
 
 def _write_config(path: Path, *, pairs: list[str], stake: float, wallet: float,
                   max_open: int, trading_mode: str = "futures",
-                  risk: dict | None = None) -> None:
+                  risk: dict | None = None,
+                  stake_mode: str = "fixed", stake_pct: float = 10.0) -> None:
     """risk：与实盘同一份风控参数（止损、移动止盈），带了就写进回测配置。"""
     cfg = {
         "max_open_trades": max_open,
         "stake_currency": "USDT",
-        "stake_amount": stake,
-        "tradable_balance_ratio": 0.99,
+        "stake_amount": "unlimited" if stake_mode == "percent" else stake,
+        "tradable_balance_ratio": (
+            min(0.99, max(0.01, stake_pct / 100 * max_open)) if stake_mode == "percent" else 0.99),
         "fiat_display_currency": "USD",
         "dry_run": True,
         "dry_run_wallet": wallet,
@@ -253,7 +255,8 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                  stake: float, wallet: float, max_open: int, timeout: int = 900,
                  control: BacktestControl | None = None, risk: dict | None = None,
                  log_path: Path | None = None, tag: str = "",
-                 include_funding: bool = False) -> dict:
+                 include_funding: bool = False,
+                 stake_mode: str = "fixed", stake_pct: float = 10.0) -> dict:
     strategy_dir = Path(strategy_dir)
     if not (strategy_dir / f"{strategy}.py").exists():
         raise FileNotFoundError(f"策略文件不存在：{strategy_dir / (strategy + '.py')}")
@@ -269,7 +272,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
         tmp_path = Path(tmp)
         cfg_path = tmp_path / "config.json"
         _write_config(cfg_path, pairs=pairs, stake=stake, wallet=wallet, max_open=max_open,
-                      risk=risk)
+                      risk=risk, stake_mode=stake_mode, stake_pct=stake_pct)
         env = {**os.environ,
                "PYTHONPATH": str(Path(__file__).resolve().parent.parent) +
                (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
@@ -401,13 +404,15 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
                          timeout: int = 900, control: BacktestControl | None = None,
                          risk: dict | None = None,
                          log_path: Path | None = None, tag: str = "",
-                         include_funding: bool = False) -> dict:
+                         include_funding: bool = False,
+                         stake_mode: str = "fixed", stake_pct: float = 10.0) -> dict:
     """分批跑同一策略，再把结果合并，避免一次性加载全部币导致内存打爆。"""
     if len(pairs) <= batch_size:
         return run_backtest(strategy=strategy, strategy_dir=strategy_dir, pairs=pairs,
                             timerange=timerange, stake=stake, wallet=wallet,
                             max_open=max_open, timeout=timeout, control=control, risk=risk,
-                            log_path=log_path, tag=tag, include_funding=include_funding)
+                            log_path=log_path, tag=tag, include_funding=include_funding,
+                            stake_mode=stake_mode, stake_pct=stake_pct)
 
     log = logging.getLogger("qlab.ft")
     results: list[dict] = []
@@ -430,7 +435,8 @@ def run_backtest_batched(*, strategy: str, strategy_dir: Path, pairs: list[str],
                              timerange=timerange, stake=stake, wallet=wallet,
                              max_open=max_open, timeout=timeout, control=control,
                              risk=risk, log_path=log_path, tag=tag,
-                             include_funding=include_funding)
+                             include_funding=include_funding,
+                             stake_mode=stake_mode, stake_pct=stake_pct)
             results.append(r)
             peak = float(r.pop("_peak_mem", 0) or 0)
             grew = peak - baseline

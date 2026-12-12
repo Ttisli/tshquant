@@ -277,6 +277,8 @@ export const botApi = {
     tp0?: number
     tp30?: number
     tp60?: number
+    stake_mode?: string
+    stake_pct?: number
   }) => request<Record<string, any>>('/api/bot/start', { method: 'POST', body: JSON.stringify(body) }),
   stop: () => request<Record<string, any>>('/api/bot/stop', { method: 'POST' }),
   logPage: (page: number, size = 200) =>

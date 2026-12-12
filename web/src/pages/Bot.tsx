@@ -30,6 +30,8 @@ export default function Bot() {
   const [pairs, setPairs] = useState<string[]>([])
   const [picked, setPicked] = useState<string[]>([])
   const [stake, setStake] = useState(150)
+  const [stakeMode, setStakeMode] = useState<'fixed' | 'percent'>('fixed')
+  const [stakePct, setStakePct] = useState(10)
   const [maxOpen, setMaxOpen] = useState(10)
   const [dryRun, setDryRun] = useState(false)
   const [stoploss, setStoploss] = useState(5)          // 百分比，负号由后端补
@@ -135,6 +137,7 @@ export default function Bot() {
     try {
       await botApi.start({ strategy, scope: chosen?.scope ?? 'private', pairs: picked,
         stake, max_open: maxOpen, dry_run: dryRun,
+        stake_mode: stakeMode, stake_pct: stakePct,
         stoploss: Math.abs(stoploss) / 100, trailing,
         trailing_start: Math.abs(trailStart) / 100, trailing_gap: Math.abs(trailGap) / 100,
         tp0: Math.abs(tp0) / 100, tp30: Math.abs(tp30) / 100, tp60: Math.abs(tp60) / 100 })
@@ -315,9 +318,19 @@ export default function Bot() {
             </select>
           </label>
           <label>每笔保证金
-            <input type="number" value={stake} min={10} step={10} style={{ width: 90 }}
-              onChange={(e) => setStake(Number(e.target.value))} disabled={running} />
-            <span className="unit">USDT</span>
+            <select value={stakeMode} onChange={(e) => setStakeMode(e.target.value as 'fixed' | 'percent')}
+              disabled={running} style={{ width: 88 }}>
+              <option value="fixed">固定</option>
+              <option value="percent">按本金%</option>
+            </select>
+            {stakeMode === 'fixed' ? (
+              <input type="number" value={stake} min={10} step={10} style={{ width: 84 }}
+                onChange={(e) => setStake(Number(e.target.value))} disabled={running} />
+            ) : (
+              <input type="number" value={stakePct} min={1} max={100} step={1} style={{ width: 62 }}
+                onChange={(e) => setStakePct(Number(e.target.value))} disabled={running} />
+            )}
+            <span className="unit">{stakeMode === 'fixed' ? 'USDT' : '%'}</span>
           </label>
           <label>最多持仓
             <input type="number" value={maxOpen} min={1} max={30} style={{ width: 70 }}

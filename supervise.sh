@@ -50,6 +50,7 @@ if not m.running():
     m.start(strategy=d["strategy"], strategy_path=Path("/root/quant/private_strategies"),
             pairs=d["pairs"], stake=float(d["stake"]), max_open=int(d["max_open"]),
             dry_run=bool(d["dry_run"]), keys=keys,
+            stake_mode=d.get("stake_mode", "fixed"), stake_pct=float(d.get("stake_pct", 10)),
             stoploss=float(risk.get("stoploss", 0.05)),
             trailing=bool(risk.get("trailing", True)),
             trailing_start=float(risk.get("trailing_start", 0.04)),

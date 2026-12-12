@@ -186,6 +186,7 @@ def inherited_keys() -> dict:
 
 def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool,
                  keys: tuple[str, str, str], timeframe: str = "5m",
+                 stake_mode: str = "fixed", stake_pct: float = 10.0,
                  stoploss: float = 0.05, trailing: bool = True,
                  trailing_start: float = 0.04, trailing_gap: float = 0.03,
                  tp0: float = 0.04, tp30: float = 0.02, tp60: float = 0.01) -> Path:
@@ -198,8 +199,11 @@ def write_config(*, pairs: list[str], stake: float, max_open: int, dry_run: bool
     conf = {
         "max_open_trades": max_open,
         "stake_currency": "USDT",
-        "stake_amount": stake,
-        "tradable_balance_ratio": 0.99,
+        # 固定金额就写数字；按本金百分比就走 unlimited + 可交易比例，
+        # 这样每次都用当时余额算仓位，赚了会自动放大、亏了自动缩小
+        "stake_amount": "unlimited" if stake_mode == "percent" else stake,
+        "tradable_balance_ratio": (
+            min(0.99, max(0.01, stake_pct / 100 * max_open)) if stake_mode == "percent" else 0.99),
         "fiat_display_currency": "",   # 空着就不去连 coingecko（本机出网只有代理，会卡住）
         "dry_run": dry_run,
         "dry_run_wallet": 1000,
@@ -449,6 +453,7 @@ class BotManager:
     # ---------- 生命周期 ----------
     def start(self, *, strategy: str, strategy_path: Path, pairs: list[str], stake: float,
               max_open: int, dry_run: bool, keys: tuple[str, str, str],
+              stake_mode: str = "fixed", stake_pct: float = 10.0,
               stoploss: float = 0.05, trailing: bool = True,
               trailing_start: float = 0.04, trailing_gap: float = 0.03,
               tp0: float = 0.04, tp30: float = 0.02, tp60: float = 0.01,
@@ -470,7 +475,8 @@ class BotManager:
                     "trailing_start": abs(trailing_start), "trailing_gap": abs(trailing_gap),
                     "tp0": abs(tp0), "tp30": abs(tp30), "tp60": abs(tp60)}
             cfg = write_config(pairs=pairs, stake=stake, max_open=max_open,
-                               dry_run=dry_run, keys=keys, **risk)
+                               dry_run=dry_run, keys=keys,
+                               stake_mode=stake_mode, stake_pct=stake_pct, **risk)
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             userdir = DATA_ROOT.parent.parent   # .../user_data
             # 走 qlab.ft_runner：命令行与 freqtrade 完全一致，只额外压掉杠杆档位的噪音日志
@@ -515,10 +521,12 @@ class BotManager:
                 STOP_FLAG.unlink()
             DESIRED.write_text(json.dumps({"state": "running", "strategy": strategy,
                                            "pairs": pairs, "stake": stake,
+                                           "stake_mode": stake_mode, "stake_pct": stake_pct,
                                            "max_open": max_open, "dry_run": dry_run,
                                            "risk": risk},
                                           ensure_ascii=False, indent=1))
             self.info = {"strategy": strategy, "strategy_path": str(strategy_path),
+                         "stake_mode": stake_mode, "stake_pct": stake_pct,
                          "pairs": pairs, "stake": stake, "max_open": max_open,
                          "dry_run": dry_run, "started": time.time(), "pid": self.pid,
                          "risk": risk, "force_entry": FORCE_ENTRY[0],

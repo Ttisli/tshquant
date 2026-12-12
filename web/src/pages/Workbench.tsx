@@ -49,6 +49,8 @@ export default function Workbench() {
   const [stake, setStake] = useState<number>(savedParams.stake ?? 150)
   const [maxOpen, setMaxOpen] = useState(10)
   const [stoploss, setStoploss] = useState(10)     // 保证金百分比
+  const [stakeMode, setStakeMode] = useState<'fixed' | 'percent'>('fixed')
+  const [stakePct, setStakePct] = useState(10)
   const [tp0, setTp0] = useState(4)
   const [tp30, setTp30] = useState(2)
   const [tp60, setTp60] = useState(1)
@@ -266,7 +268,7 @@ export default function Workbench() {
       Number(a.entry_ts ?? a.exit_ts ?? 0) - Number(b.entry_ts ?? b.exit_ts ?? 0))
   }, [r?.trades])
   const usable = Math.floor(wallet * 99) / 100        // freqtrade 只用 99% 做保证金
-  const stakeTooBig = stake > usable
+  const stakeTooBig = stakeMode === 'fixed' && stake > usable
   const running = job?.status === 'queued' || job?.status === 'running'
 
   // 曲线横轴用时间戳，并补到回测区间首尾，避免"看起来只到最后一笔成交那天"
@@ -487,9 +489,20 @@ export default function Workbench() {
           </label>
           <label className={stakeTooBig ? 'bad' : ''} title={`可用本金 ${usable} USDT（本金的 99%）`}>
             每笔
-            <input className="num" type="number" min={10} step={10} value={stake}
-              onChange={(e) => setStake(Number(e.target.value))}
-              style={{ width: 80, ...(stakeTooBig ? { borderColor: '#d92d20' } : {}) }} />USDT
+            <select value={stakeMode} onChange={(e) => setStakeMode(e.target.value as 'fixed' | 'percent')}
+              style={{ width: 86 }} title="固定=每笔固定金额；按本金%=随余额自动缩放">
+              <option value="fixed">固定</option>
+              <option value="percent">按本金%</option>
+            </select>
+            {stakeMode === 'fixed' ? (
+              <input className="num" type="number" min={10} step={10} value={stake}
+                onChange={(e) => setStake(Number(e.target.value))}
+                style={{ width: 76, ...(stakeTooBig ? { borderColor: '#d92d20' } : {}) }} />
+            ) : (
+              <input className="num" type="number" min={1} max={100} step={1} value={stakePct}
+                onChange={(e) => setStakePct(Number(e.target.value))} style={{ width: 60 }} />
+            )}
+            {stakeMode === 'fixed' ? 'USDT' : '%'}
           </label>
           <label>最多持仓
             <input className="num" type="number" min={1} max={30} value={maxOpen}
