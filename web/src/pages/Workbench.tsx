@@ -65,6 +65,8 @@ export default function Workbench() {
   const [liveProg, setLiveProg] = useState<{ pct: number; done: number; total: number } | null>(null)
   const [liveBatch, setLiveBatch] = useState<{ done: number; total: number } | null>(null)
   const [memPct, setMemPct] = useState<number | null>(null)
+  const [tradeLimit, setTradeLimit] = useState(120)   // 手机上一次性渲染几千行会卡
+  const [histLog, setHistLog] = useState<string | null>(null)
   const [elapsed, setElapsed] = useState<number>(0)
   const [eta, setEta] = useState<number | null>(null)
   const pickNow = useRef('')
@@ -255,6 +257,8 @@ export default function Workbench() {
         sortino: null, info_ratio: null, volatility_pct: null, bench_volatility_pct: null,
         alpha: null, beta: null }
     : mRaw
+  useEffect(() => { setTradeLimit(120); setHistLog(null) }, [job?.id])
+
   const trades = useMemo(() => {
     const list = [...(r?.trades ?? [])]
     // 开仓时间从早到晚；没开仓时间的用平仓时间兜底
@@ -779,6 +783,11 @@ export default function Workbench() {
                   导出 Excel
                 </button>
                 <span className="jq-hint">共 {trades.length} 笔 · {Object.keys(r?.by_pair ?? {}).length} 个币种</span>
+                {trades.length > tradeLimit && (
+                  <button className="jqbtn" onClick={() => setTradeLimit((n) => n + 200)}>
+                    再显示 200 笔（已显示 {Math.min(tradeLimit, trades.length)}）
+                  </button>
+                )}
               </div>
               <table className="jq-table">
                 <thead>
@@ -793,7 +802,7 @@ export default function Workbench() {
                           {list.map((t: any, i: number) => <TradeRow key={day + i} t={t} />)}
                         </>
                       ))
-                    : trades.map((t: any, i: number) => <TradeRow key={i} t={t} />)}
+                    : trades.slice(0, tradeLimit).map((t: any, i: number) => <TradeRow key={i} t={t} />)}
                   {!trades.length && <tr><td colSpan={8} className="empty">暂无成交</td></tr>}
                 </tbody>
               </table>
@@ -851,7 +860,14 @@ export default function Workbench() {
               </div>
               <pre className="jq-log">{(running
                 ? (liveLog.join('\n') || '正在启动回测进程…')
-                : ((r?.log as string)?.trim() || '这次回测没有日志输出（历史任务可能没存日志，重跑一次就有了）'))}</pre>
+                : ((r?.log as string)?.trim() || histLog?.trim()
+                  || '历史回测的日志默认不加载，点下面的按钮再取（几十 KB，手机上会卡）'))}</pre>
+              {!running && !(r?.log as string)?.trim() && job?.id && (
+                <button className="jqbtn" onClick={async () => {
+                  try { const d = await api.historyLog(job.id); setHistLog(d.log) }
+                  catch (e) { setMsg(String(e instanceof Error ? e.message : e)) }
+                }}>加载这次回测的日志</button>
+              )}
             </>
           )}
 

@@ -1214,13 +1214,29 @@ def backtest_history_delete(req: HistoryDeleteRequest, user: str = Depends(curre
 
 
 @app.get("/api/backtest/history/{entry_id}")
-def backtest_history_item(entry_id: str, user: str = Depends(current_user)) -> dict:
+def backtest_history_item(entry_id: str, user: str = Depends(current_user),
+                          slim: bool = True) -> dict:
+    """历史明细。默认 slim：去掉几十 KB 的日志，手机上打开快很多，日志单独取。"""
     if "/" in entry_id or ".." in entry_id:
         raise HTTPException(status_code=400, detail="非法 id")
     path = HISTORY_DIR / f"{entry_id}.json"
     if not path.exists():
         raise HTTPException(status_code=404, detail="没有这次回测的明细")
-    return json.loads(path.read_text())
+    data = json.loads(path.read_text())
+    if slim and isinstance(data, dict):
+        data.pop("log", None)
+    return data
+
+
+@app.get("/api/backtest/history/{entry_id}/log")
+def backtest_history_log(entry_id: str, user: str = Depends(current_user)) -> dict:
+    if "/" in entry_id or ".." in entry_id:
+        raise HTTPException(status_code=400, detail="非法 id")
+    path = HISTORY_DIR / f"{entry_id}.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="没有这次回测的明细")
+    data = json.loads(path.read_text())
+    return {"log": (data or {}).get("log") or ""}
 
 
 @app.get("/api/backtest/jobs/{job_id}/log")

@@ -161,6 +161,7 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 4000)
   },
   historyItem: (id: string) => request<Record<string, any>>(`/api/backtest/history/${id}`),
+  historyLog: (id: string) => request<{ log: string }>(`/api/backtest/history/${id}/log`),
   uploadStrategy: async (file: File) => {
     const form = new FormData()
     form.append('file', file)
