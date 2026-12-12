@@ -92,7 +92,10 @@ def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[
             return 503, json.dumps({"code": "50000", "msg": "gateway: busy", "data": []}).encode(), \
                 "application/json"
         try:
-            resp = _client(verify).request(method, UPSTREAM + path, headers=headers, content=body)
+            is_candles = path.startswith("/api/v5/market/candles")
+            resp = _client(verify).request(
+                method, UPSTREAM + path, headers=headers, content=body,
+                timeout=20 if is_candles else None)
             payload = resp.content
             # Cloudflare 拦 IP 时会回 200 + 一整页 HTML，不是 JSON；
             # 放过去 freqtrade 会拿 HTML 当行情解析，报 ExchangeNotAvailable，还把这页写进日志。
@@ -126,6 +129,8 @@ def fetch_upstream(method: str, path: str, headers: dict, body: bytes) -> tuple[
                 last_error = f"http {resp.status_code}"
         except Exception as exc:                      # noqa: BLE001
             last_error = f"{type(exc).__name__}: {exc}"
+            if path.startswith("/api/v5/market/candles"):
+                _reset_clients()                      # 超时多半是隧道半死，换条连接立刻再试
         finally:
             SEM.release()
         time.sleep(0.35 * (attempt + 1))

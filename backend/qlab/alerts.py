@@ -77,6 +77,7 @@ COOLDOWN = {
     "gateway_blocked": 30 * 60,
     "ws_stale": 30 * 60,
     "rest_down": 20 * 60,
+    "bot_fetch": 20 * 60,
     "zero_signal": 12 * 3600,
     "signal": 0,
 }
@@ -266,6 +267,29 @@ def _bot_unit_active() -> bool:
         return False
 
 
+def _bot_fetch_failures(window_sec: int = 300) -> int:
+    """最近 N 秒机器人日志里行情拉取失败的次数（RequestTimeout / ExchangeNotAvailable）。"""
+    path = RUNTIME / "bot.log"
+    if not path.exists():
+        return 0
+    cutoff = datetime.now() - timedelta(seconds=window_sec)
+    n = 0
+    try:
+        with path.open(errors="ignore") as fh:
+            for line in fh.readlines()[-4000:]:
+                if "RequestTimeout" not in line and "ExchangeNotAvailable" not in line:
+                    continue
+                try:
+                    stamp = datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    continue
+                if stamp >= cutoff:
+                    n += 1
+    except Exception:
+        return 0
+    return n
+
+
 def _gateway_blocks(window_sec: int = 300) -> int:
     """最近 N 秒网关被 Cloudflare / 上游挡掉的次数。"""
     if not GATEWAY_LOG.exists():
@@ -304,6 +328,11 @@ def health_checks(st: dict) -> list[tuple[str, str]]:
     bot_ok = not (desired == "running") or _bot_unit_active()
     if _streak(st, "bot_down", bot_ok) >= 2:
         out.append(("bot_down", "⚠️ 机器人没在跑\n期望状态是运行，但 qlab-bot 单元不在；守护一分钟内会重拉，超过两分钟还没起来就要看一眼"))
+
+    stalls = _bot_fetch_failures()
+    if _streak(st, "bot_fetch", stalls < 5) >= 2:
+        out.append(("bot_fetch", f"⚠️ 机器人行情拉取失败 {stalls} 次（5 分钟内）\n"
+                                 f"这种时候会漏掉 5m 收盘那根的判定，可能少开仓；先看代理和网关"))
 
     blocks = _gateway_blocks()
     if _streak(st, "gateway_blocked", blocks < 10) >= 2:
@@ -505,7 +534,7 @@ def _digest_round(st: dict) -> None:
     if snap["fired"]:
         st["last_signal"] = snap["ts"]
 
-    ts = datetime.fromtimestamp(snap["ts"]).strftime("%H:%M")
+    ts = datetime.fromtimestamp(snap["ts"], timezone(timedelta(hours=8))).strftime("%H:%M")
     pos = _open_count()
 
     lines = [

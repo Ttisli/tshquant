@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -194,7 +194,7 @@ def run(start: str, end: str, pairs: list[str], *, backtest_trades: list[dict] |
         pair, bar = key
         t = bt.get(key)
         l = live.get(key)
-        item = {"pair": pair, "bar": datetime.fromtimestamp(bar / 1000, tz=timezone.utc)
+        item = {"pair": pair, "bar": datetime.fromtimestamp(bar / 1000, tz=timezone(timedelta(hours=8)))
                 .strftime("%m-%d %H:%M"), "backtest": bool(t), "live": bool(l),
                 "side": (t or l or {}).get("side")}
         if t and l:

@@ -16,6 +16,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from .tz import from_utc_str as _bj
+
 FREQTRADE_BIN = os.environ.get("QLAB_FREQTRADE_BIN", "/usr/local/bin/freqtrade")
 
 
@@ -378,7 +380,7 @@ def run_backtest(*, strategy: str, strategy_dir: Path, pairs: list[str], timeran
                         "reason": t.get("exit_reason"),
                         "leverage": t.get("leverage"),
                         "entry_ts": t.get("open_timestamp"), "exit_ts": t.get("close_timestamp"),
-                        "entry_date": t.get("open_date"), "exit_date": t.get("close_date"),
+                        "entry_date": _bj(t.get("open_date")), "exit_date": _bj(t.get("close_date")),
                     }
                     for t in trades
                 ],
