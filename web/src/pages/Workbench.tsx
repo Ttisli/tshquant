@@ -16,6 +16,16 @@ import { FtStrategy, HistoryItem, api, request } from '../api'
 import { JobRef, lastJobId, publishJob, subscribeJob } from '../jobSync'
 
 type Job = { id: string; status: string; paused?: boolean; queue_ahead?: number; result?: any; error?: string; created: number }
+const NAV: Array<[Section, string]> = [
+  ['overview', '收益概述'],
+  ['trades', '交易详情'],
+  ['daily', '每日持仓&收益'],
+  ['log', '日志输出'],
+  ['perf', '性能分析'],
+  ['code', '策略代码'],
+  ['history', '历史回测'],
+]
+
 type Section = 'overview' | 'trades' | 'daily' | 'log' | 'perf' | 'code' | 'history'
 type Tab = 'edit' | 'detail'
 
@@ -558,17 +568,15 @@ export default function Workbench() {
       {job?.status === 'error' && <div className="error">{job.error}</div>}
       {job?.status === 'canceled' && <div className="toast">这次回测已取消，可重新点运行回测</div>}
 
+      <div className="jq-mobilenav">
+        <select value={section} onChange={(e) => setSection(e.target.value as Section)}>
+          {NAV.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </div>
+
       <div className="jq-body">
         <aside className="jq-side">
-          {[
-            ['overview', '收益概述'],
-            ['trades', '交易详情'],
-            ['daily', '每日持仓&收益'],
-            ['log', '日志输出'],
-            ['perf', '性能分析'],
-            ['code', '策略代码'],
-            ['history', '历史回测'],
-          ].map(([key, label]) => (
+          {NAV.map(([key, label]) => (
             <button key={key} className={section === key ? 'jqnav on' : 'jqnav'} onClick={() => setSection(key as Section)}>
               {label}
             </button>
